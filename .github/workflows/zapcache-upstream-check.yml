@@ -1,0 +1,191 @@
+name: ZapCache independent upstream candidates (fork only)
+on:
+  push:
+    branches: [ci/zapcache-support]
+    paths:
+      - '.github/workflows/zapcache-upstream-check.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  candidate:
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        patch: [splice, frame-state]
+        vdr: ["2.8.3", "2.8.4"]
+    env:
+      BASE: b4b15115f945b66aa2a48e99fe63a77b05cd6ac1
+      SPLICE: 01e7e165223fcb61135559e725801d9d7dbca3c4
+      COMBINED: 79e24f58c0e3ca455789f9b57adbeb93f96810d5
+      UPSTREAM: 66fb7b5fb0d70289e6c690753a62c09fb51c7f86
+      PATCH_KIND: ${{ matrix.patch }}
+      TARGET_VDR: ${{ matrix.vdr }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Materialize isolated patch on pinned upstream
+        shell: bash
+        run: |
+          set -euxo pipefail
+          git fetch --no-tags https://github.com/dnehring7/vdr-plugin-vaapivideo.git "$UPSTREAM"
+          git merge-base --is-ancestor "$BASE" "$UPSTREAM"
+          git merge-base --is-ancestor "$BASE" "$SPLICE"
+          git merge-base --is-ancestor "$SPLICE" "$COMBINED"
+          candidate="$RUNNER_TEMP/candidate"
+          mkdir -p "$RUNNER_TEMP/src" "$RUNNER_TEMP/out"
+          git worktree add --detach "$candidate" "$UPSTREAM"
+          trap 'git worktree remove --force "$candidate"' EXIT
+          if [[ "$PATCH_KIND" == splice ]]; then
+            git diff --binary "$BASE" "$SPLICE" > "$RUNNER_TEMP/input.patch"
+            git -C "$candidate" apply --check "$RUNNER_TEMP/input.patch"
+            git -C "$candidate" apply --index "$RUNNER_TEMP/input.patch"
+            test -f "$candidate/src/zapcache_service.h"
+            ! grep -Fq 'VaapiVideo-FrameState-v1.0' "$candidate/vaapivideo.cpp"
+          else
+            git diff --binary "$SPLICE" "$COMBINED" -- . ':(exclude)src/device.h' > "$RUNNER_TEMP/input.patch"
+            git -C "$candidate" apply --check "$RUNNER_TEMP/input.patch"
+            git -C "$candidate" apply --index "$RUNNER_TEMP/input.patch"
+            # The original declaration hunk has neighboring splice-only methods.
+            # Insert the same two lines at the existing unique SetPrimary anchor.
+            python3 - "$candidate/src/device.h" <<'PY'
+          from pathlib import Path
+          import sys
+          p = Path(sys.argv[1])
+          s = p.read_text()
+          anchor = "    auto SetPrimary(bool On) -> void { MakePrimaryDevice(On); } ///< Public accessor for protected MakePrimaryDevice()\n"
+          declaration = ("    /// Called only from the VDR main thread by the optional frame-state service.\n"
+                         "    [[nodiscard]] auto GetFrameState() const noexcept -> uint64_t;\n")
+          assert s.count(anchor) == 1 and "GetFrameState()" not in s
+          p.write_text(s.replace(anchor, anchor + declaration))
+          PY
+            git -C "$candidate" add src/device.h
+            test ! -e "$candidate/src/zapcache_service.h"
+            ! grep -Fq 'InitZapCache' "$candidate/vaapivideo.cpp"
+            grep -Fq 'VaapiVideo-FrameState-v1.0' "$candidate/vaapivideo.cpp"
+          fi
+          git -C "$candidate" diff --cached --check
+          git -C "$candidate" diff --cached --stat
+          git -C "$candidate" diff --cached --binary > "$RUNNER_TEMP/out/candidate.patch"
+          tree=$(git -C "$candidate" write-tree)
+          git -C "$candidate" archive "$tree" | tar -x -C "$RUNNER_TEMP/src"
+          printf 'upstream=%s\ncandidate_tree=%s\npatch_kind=%s\nvdr=%s\n' \
+            "$UPSTREAM" "$tree" "$PATCH_KIND" "$TARGET_VDR" > "$RUNNER_TEMP/out/source-identity.txt"
+          cd "$RUNNER_TEMP/out"
+          sha256sum candidate.patch > SHA256SUMS
+          echo "INDEPENDENT_PATCH=PASS kind=$PATCH_KIND tree=$tree"
+      - name: Existing splice contract or extracted frame-state contract
+        shell: bash
+        run: |
+          set -euxo pipefail
+          src="$RUNNER_TEMP/src"
+          if [[ "$PATCH_KIND" == splice ]]; then
+            mkdir -p "$src/tests"
+            cp tests/zapcache-contract.py "$src/tests/"
+            python3 "$src/tests/zapcache-contract.py"
+            echo 'INDEPENDENT_SPLICE_CONTRACT=PASS'
+          else
+            # Extract the actual changed expressions and service body; this is
+            # a contract fixture, not a DRM, VDR or hardware integration test.
+            python3 - "$src" "$RUNNER_TEMP/frame-contract.cpp" <<'PY'
+          from pathlib import Path
+          import re, sys
+          root = Path(sys.argv[1])
+          display = (root / "src/display.cpp").read_text()
+          header = (root / "src/display.h").read_text()
+          device = (root / "src/device.cpp").read_text()
+          plugin = (root / "vaapivideo.cpp").read_text()
+          def one(pattern, source):
+              matches = re.findall(pattern, source, re.S)
+              assert len(matches) == 1, (pattern, len(matches))
+              return matches[0]
+          init = one(r"std::atomic<uint64_t> frameState\{2\};", header)
+          getter = one(r"\[\[nodiscard\]\] auto GetFrameState\(\) const noexcept -> uint64_t \{[^}]+\}", header)
+          reset = one(r"const uint64_t nextGeneration = \(frameState\.load\(std::memory_order_relaxed\) & ~uint64_t\{1\}\) \+ 2;\s*frameState\.store\(nextGeneration, std::memory_order_release\);", display)
+          ready = one(r"if \(\(frameState\.load\(std::memory_order_relaxed\) & uint64_t\{1\}\) == 0 &&\s*!videoPlaneDetached\.load\(std::memory_order_acquire\)\) \{\s*frameState\.fetch_or\(uint64_t\{1\}, std::memory_order_release\);\s*\}", display)
+          assert "if (!syntheticFrame)" in display[:display.index(ready)].split("first picture is on its way")[-1]
+          device_getter = one(r"\[\[nodiscard\]\] auto cVaapiDevice::GetFrameState\(\) const noexcept -> uint64_t \{[^}]+\}", device)
+          service = one(r'if \(std::strcmp\(serviceId, "VaapiVideo-FrameState-v1.0"\) == 0\) \{\s*if \(data != nullptr\) \{[^}]+\}\s*return true;\s*\}', plugin)
+          cpp = r'''
+          #include <atomic>
+          #include <cassert>
+          #include <cstdint>
+          #include <cstring>
+          struct Display {
+              std::atomic<bool> videoPlaneDetached{false};
+          ''' + init + getter + 'void reset(){' + reset + '}\n' + \
+              'void commit(bool synthetic){if(!synthetic){' + ready + '}}\n};\n' + r'''
+          struct cVaapiDevice {
+              bool ready = true, primary = true;
+              Display *display = nullptr;
+              bool IsHardwareReady() const { return ready; }
+              bool IsPrimaryDevice(bool) const { return primary; }
+              uint64_t GetFrameState() const noexcept;
+          };
+          ''' + device_getter + r'''
+          bool call(cVaapiDevice *vaapiDevice, const char *serviceId, void *data) {
+          ''' + service + r'''
+              return false;
+          }
+          int main(){
+              Display d;
+              cVaapiDevice dev;
+              dev.display = &d;
+              const char *id = "VaapiVideo-FrameState-v1.0";
+              uint64_t state = 999;
+              assert(call(nullptr,id,&state) && state == 0);
+              assert(call(&dev,id,nullptr));
+              assert(call(&dev,id,&state) && state == 2);
+              d.commit(true); assert(d.GetFrameState() == 2);
+              d.videoPlaneDetached = true;
+              d.commit(false); assert(d.GetFrameState() == 2);
+              d.videoPlaneDetached = false;
+              d.commit(false); assert(d.GetFrameState() == 3);
+              d.commit(false); assert(d.GetFrameState() == 3);
+              d.reset(); assert(d.GetFrameState() == 4);
+              d.reset(); assert(d.GetFrameState() == 6);
+              d.commit(false); assert(d.GetFrameState() == 7);
+              dev.ready = false; assert(call(&dev,id,&state) && state == 0);
+              dev.ready = true; dev.primary = false;
+              assert(call(&dev,id,&state) && state == 0);
+              dev.primary = true; dev.display = nullptr;
+              assert(call(&dev,id,&state) && state == 0);
+          }
+          '''
+          Path(sys.argv[2]).write_text(cpp)
+          PY
+            g++ -std=c++20 -Wall -Wextra -Werror "$RUNNER_TEMP/frame-contract.cpp" -o "$RUNNER_TEMP/frame-contract"
+            "$RUNNER_TEMP/frame-contract"
+            echo 'INDEPENDENT_FRAME_STATE_CONTRACT=PASS'
+          fi
+      - name: Strict independent library build (no install)
+        shell: bash
+        run: |
+          set -euxo pipefail
+          docker run --rm -e TARGET_VDR -v "$RUNNER_TEMP/src:/src:ro" ubuntu:26.04 bash -euxc '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update
+            apt-get install -y --no-install-recommends ca-certificates software-properties-common
+            add-apt-repository -y "ppa:seahawk1986-hotmail/vdr-$TARGET_VDR"
+            apt-get update
+            case "$TARGET_VDR" in
+              2.8.3) VDR_PKG=2.8.3-0yavdr0~resolute ;;
+              2.8.4) VDR_PKG=2.8.4-0yavdr1~resolute ;;
+              *) exit 2 ;;
+            esac
+            apt-get install -y --no-install-recommends "vdr-dev=$VDR_PKG" build-essential pkg-config gettext libdrm-dev libva-dev libasound2-dev libavcodec-dev libavfilter-dev libavformat-dev libavutil-dev libswresample-dev
+            dpkg-query -W vdr-dev
+            useradd -m builder
+            cp -a /src /home/builder/vaapivideo
+            chown -R builder:builder /home/builder/vaapivideo
+            runuser -u builder -- bash -euxc "cd /home/builder/vaapivideo; make -j2 DEV_WARNINGS=1 libvdr-vaapivideo.so; test -s libvdr-vaapivideo.so"
+            echo "INDEPENDENT_STRICT_BUILD=PASS api=$(pkg-config --variable=apiversion vdr)"
+          '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: upstream-patch-${{ matrix.patch }}-vdr-${{ matrix.vdr }}
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: error
