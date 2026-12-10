@@ -61,3 +61,58 @@ Next: controlled baseline/patched builds from the same upstream revision,
 identical yaVDR packaging, same channel pairs, with ZapCache off / pre-tuning
 only / splicing. Measure first commit and paced playback separately, use
 longer dwell than five seconds for eventual frame-correction statistics.
+
+## Controlled A/B/C hardware comparison — 2026-12-10
+
+CI run [48613344812](https://github.com/hotzenplotz5/vdr-plugin-vaapivideo/actions/runs/48613344812)
+built both pinned revisions with VDR 2.8.4-0yavdr1~resolute, API 14. The
+exact old yaVDR package was unavailable in the CI PPA; both raw artifacts were
+verified and repackaged locally using the same saved yaVDR binary package
+template. Both dependency sets matched. Installation, library verification,
+and restoration of the previously working patched package passed. VDR was
+active, ZapCache enabled, original channel 4 restored; audio/render group
+membership was retained after each package upgrade. AB_TEST=PASS.
+
+Sequence: warm up on channels 2 and 3, then switch to 4, 5, 6, 7, 6, 5, 4, 3,
+with eight-second dwell times in each condition. A = baseline, ZapCache off;
+B = baseline, ZapCache enabled (pre-tuning without splice); C = patched,
+ZapCache enabled. Same upstream source baseline, packaging template, host,
+channel sequence and trace instrumentation. Single sequential run, not a
+randomized or repeated trial.
+
+| Direction / channel | A key / commit / DAC / lock (ms) | B key / commit / DAC / lock (ms) | C key / commit / DAC / lock (ms) | C splice delay (ms) |
+| --- | --- | --- | --- | ---: |
+| + NDR FS HH HD | 1235 / 1263 / 532 / 2509 | 333 / 363 / 560 / 1543 | 28 / 66 / 30 / 1016 | 1680 |
+| + ZDFinfo HD | 506 / 533 / 507 / 1739 | 384 / 426 / 471 / 1335 | 28 / 63 / 31 / 962 | 1540 |
+| + 3sat HD | 1061 / 1093 / 433 / 1915 | 973 / 1002 / 433 / 2188 | 25 / 64 / 29 / 1009 | 1920 |
+| + phoenix HD | 547 / 581 / 609 / 1464 | 753 / 784 / 601 / 1985 | 27 / 65 / 34 / 616 | 1120 |
+| - 3sat HD | 688 / 712 / 695 / 1954 | 617 / 651 / 660 / 1839 | 841 / 881 / 529 / 2082 | no splice |
+| - ZDFinfo HD | 847 / 892 / 523 / 1696 | 694 / 723 / 519 / 1534 | 28 / 64 / 31 / 612 | 1560 |
+| - NDR FS HH HD | 511 / 540 / 655 / 1600 | 1128 / 1164 / 490 / 2356 | 28 / 67 / 32 / 450 | 1020 |
+| - arte HD | 364 / 384 / 670 / 1286 | 1244 / 1283 / 504 / 2388 | 63 / 100 / 71 / 719 | 1520 |
+
+| Mean (ms) | A (n=8) | B (n=8) | C (n=8) | C splice only (n=7) |
+| --- | ---: | ---: | ---: | ---: |
+| Keyframe | 719.9 | 765.8 | 133.5 | 32.4 |
+| First DRM commit | 749.8 | 799.5 | 171.3 | 69.9 |
+| DAC start | 578.0 | 529.8 | 98.4 | 36.9 |
+| A/V lock | 1770.4 | 1896.0 | 933.3 | 769.1 |
+
+All-switch first commit mean decreased 77.2% vs A and 78.6% vs B.
+The seven splice hits (87.5%) all reported synchronous buffered audio.
+The one miss was the direction reversal, consistent with next-channel-only
+pre-tuning on two tuners. Mean splice delay 1480 ms (1020–1920 ms).
+First-commit median for C all switches 65.5 ms. B did not demonstrate a
+first-commit advantage in this small run; it does not establish that
+pre-tuning never helps. First commit is not optical screen latency;
+A/V lock is not an independent continuous-motion or lip-sync measurement.
+No SD, timer contention, sustained frame corrections or carousel acceptance
+tests in this run.
+
+ZAP.1 native splice proven; ZAP.2 first matched hardware comparison complete.
+Native statistics callbacks remain open due to the ordering issue above.
+The result supports proceeding to SuiteOSD native carousel integration on its
+existing feature branch, keeping ordinary channel-switch fallback and testing
+OSD lifecycle, video geometry, rapid selection, recording priority and
+continuous motion separately. No production branch change or upstream PR
+is implied by this acceptance.
