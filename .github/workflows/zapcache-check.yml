@@ -22,12 +22,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 86efce56ce3196050bc75540a8b0e857b1be744e
+          ref: 01e7e165223fcb61135559e725801d9d7dbca3c4
           persist-credentials: false
       - name: Build exact product commit using yaVDR headers
         env:
           TARGET_VDR: ${{ matrix.vdr }}
-          SOURCE_SHA: 86efce56ce3196050bc75540a8b0e857b1be744e
+          SOURCE_SHA: 01e7e165223fcb61135559e725801d9d7dbca3c4
         run: |
           set -euxo pipefail
           mkdir -p "$RUNNER_TEMP/src" "$RUNNER_TEMP/out"

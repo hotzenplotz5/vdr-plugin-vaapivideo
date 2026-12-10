@@ -649,7 +649,7 @@ auto cVaapiDevice::UpdateZapCacheAvailability() -> void {
     // Only the normal live transfer can splice. Replay, trick play and the null-data flush keep their
     // existing VDR path. ZapCache checks receiver/packet identity, finds the buffered I-frame and owns retries.
     if (zapCache.SpliceArmed && zapCache.Splice && Data && Length >= TS_SIZE && !VideoOnly &&
-        IsHardwareReady() && Transferring() && zapCache.SpliceArmed()) {
+        IsHardwareReady() && IsPrimaryDevice(/*CheckDecoder=*/false) && Transferring() && zapCache.SpliceArmed()) {
         const int delayMs = zapCache.Splice(Data, AUDIO_ALSA_START_MS, PlayBufferedTs, this);
         if (delayMs >= 0) {
             dsyslog("vaapivideo/device: channel switch started with ZapCache (%d ms behind live)", delayMs);

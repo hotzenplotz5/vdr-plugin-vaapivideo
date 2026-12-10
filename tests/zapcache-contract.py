@@ -118,6 +118,8 @@ int main() {
     dev.ready = true;
     dev.UpdateZapCacheAvailability();
     assert(calls.empty());
+    assert(dev.PlayTs(packet.data(), TS_SIZE) == TS_SIZE);
+    assert((calls == std::vector<int>{4}));
 }
 '''
 with tempfile.TemporaryDirectory() as d:
