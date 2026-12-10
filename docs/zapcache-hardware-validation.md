@@ -116,3 +116,11 @@ existing feature branch, keeping ordinary channel-switch fallback and testing
 OSD lifecycle, video geometry, rapid selection, recording priority and
 continuous motion separately. No production branch change or upstream PR
 is implied by this acceptance.
+
+## ZAP.4 optional fresh-frame preview contract
+
+Real-TV SuiteOSD 0.9.49-dev user feedback: excellent native carousel, very brief held picture with extremely fast zapping. Eleven successful native hero switches, four buffered, zero synchronous buffered audio, mean splice delay 500 ms. This is not a matched repeat of the earlier A/B/C benchmark.
+
+Product candidate 79e24f58c0e3ca455789f9b57adbeb93f96810d5 adds only the optional `VaapiVideo-FrameState-v1.0` read-only main-thread service. The existing display import lock serializes reset at BeginStreamSwitch and publication on the first successful non-synthetic attached video-plane commit. The previous scanout frame remains retained by the existing renderer. No changes to the splice, decoder/audio timing, display geometry or fullscreen policy. SuiteOSD 0.9.50-dev consumes the new generation to cover the stale preview with its existing logo until a fresh commit. This proves neither page-flip arrival nor moving video; real TV acceptance remains pending.
+
+The strict 2.8.3/2.8.4 build workflow now pins this new candidate and publishes raw zapcache2 packages. Do not install these raw upstream-package builds directly on yaVDR: use the same verified original package template and existing repack tooling, preserving the maintainer scripts and configuration. The original matched A/B package workflow and source pins remain unchanged.
