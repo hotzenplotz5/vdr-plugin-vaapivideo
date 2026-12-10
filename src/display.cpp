@@ -1044,7 +1044,8 @@ auto cVaapiDisplay::Action() -> void {
                             if (!syntheticFrame) {
                                 // Only an accepted fresh video-plane commit can unlock the OSD preview.
                                 // A retained framebuffer, synthetic splash or OSD-only commit cannot.
-                                if (!videoPlaneDetached.load(std::memory_order_acquire)) {
+                                if ((frameState.load(std::memory_order_relaxed) & uint64_t{1}) == 0 &&
+                                    !videoPlaneDetached.load(std::memory_order_acquire)) {
                                     frameState.fetch_or(uint64_t{1}, std::memory_order_release);
                                 }
                                 if (const int64_t traceMs = startTrace.Fire(TRACE_FIRST_COMMIT); traceMs >= 0)

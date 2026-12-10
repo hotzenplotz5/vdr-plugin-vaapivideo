@@ -677,7 +677,7 @@ constexpr uint64_t DEVICE_CLEAR_LOG_COOLDOWN_MS = 1000;
 } // namespace
 
 [[nodiscard]] auto cVaapiDevice::GetFrameState() const noexcept -> uint64_t {
-    return IsHardwareReady() && IsPrimaryDevice() && display ? display->GetFrameState() : 0;
+    return IsHardwareReady() && IsPrimaryDevice(false) && display ? display->GetFrameState() : 0;
 }
 
 auto cVaapiDevice::Clear() -> void {
