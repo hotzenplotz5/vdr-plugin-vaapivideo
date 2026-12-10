@@ -44,11 +44,17 @@ struct SwrContext;
 // === CONSTANTS ===
 // ============================================================================
 
+/// Ring fill the DAC starts at = the cushion the stream keeps for good (the 1x feed never grows it back). It must
+/// clear one audio PES period plus arrival jitter -- DVB packs up to 192 ms of MP2 or 160 ms of AC-3 per PES -- or
+/// the level grazes zero every PES cycle and any late payload is an audible xrun. 300 ms leaves ~100 ms margin at
+/// ~150 ms more audible-start and A/V-lock latency (AVSYNC.md "Ring cushion").
+/// Shared with the optional ZapCache output service; ALSA still caps the actual threshold at 3/4 of its ring.
+inline constexpr int AUDIO_ALSA_START_MS = 300;
+
 // Compressed audio packet-queue bounds, shared by the sink and the device feed. HIGHWATER is the backpressure
 // gate the PES feed honors (dvbplayer PlayAudio/Poll); CAPACITY is the heap backstop should that gate be bypassed.
 // HIGHWATER stays shallow so a tail-drop can't open a PTS gap; end-to-end resilience is HIGHWATER x packet duration
 // plus the ALSA ring's running level (~620 ms).
-inline constexpr int AUDIO_ALSA_START_MS = 300; ///< Nominal ALSA start cushion; also used by ZapCache's I-frame selection
 inline constexpr size_t AUDIO_QUEUE_CAPACITY = 100; ///< ~3.2 s; absorbs the channel-switch + codec-prime burst.
 inline constexpr size_t AUDIO_QUEUE_HIGHWATER = 10; ///< ~320 ms at AC-3 32 ms framing.
 static_assert(AUDIO_QUEUE_HIGHWATER < AUDIO_QUEUE_CAPACITY, "the active gate must trip before the backstop");
