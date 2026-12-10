@@ -121,6 +121,19 @@ is implied by this acceptance.
 
 Real-TV SuiteOSD 0.9.49-dev user feedback: excellent native carousel, very brief held picture with extremely fast zapping. Eleven successful native hero switches, four buffered, zero synchronous buffered audio, mean splice delay 500 ms. This is not a matched repeat of the earlier A/B/C benchmark.
 
-Product candidate 79e24f58c0e3ca455789f9b57adbeb93f96810d5 adds only the optional `VaapiVideo-FrameState-v1.0` read-only main-thread service. The existing display import lock serializes reset at BeginStreamSwitch and publication on the first successful non-synthetic attached video-plane commit. The previous scanout frame remains retained by the existing renderer. No changes to the splice, decoder/audio timing, display geometry or fullscreen policy. SuiteOSD 0.9.50-dev consumes the new generation to cover the stale preview with its existing logo until a fresh commit. This proves neither page-flip arrival nor moving video; real TV acceptance remains pending.
+Product candidate 79e24f58c0e3ca455789f9b57adbeb93f96810d5 adds only the optional `VaapiVideo-FrameState-v1.0` read-only main-thread service. The existing display import lock serializes reset at BeginStreamSwitch and publication on the first successful non-synthetic attached video-plane commit. The previous scanout frame remains retained by the existing renderer. No changes to the splice, decoder/audio timing, display geometry or fullscreen policy. SuiteOSD 0.9.50-dev consumes the new generation to cover the stale preview with its existing logo until a fresh commit. This proves neither page-flip arrival nor moving video; real TV acceptance was subsequently confirmed by the operator on 2026-12-10; see the SuiteOSD regression evidence.
 
 The strict 2.8.3/2.8.4 build workflow now pins this new candidate and publishes raw zapcache2 packages. Do not install these raw upstream-package builds directly on yaVDR: use the same verified original package template and existing repack tooling, preserving the maintainer scripts and configuration. The original matched A/B package workflow and source pins remain unchanged.
+
+## ZAP.6 independent upstream patch validation — 2026-12-10
+
+Fork-only workflow [48640974307](https://github.com/hotzenplotz5/vdr-plugin-vaapivideo/actions/runs/48640974307) at CI head `6efb44a324cdaec9c9120b2c5f241897b031894e`: all four jobs completed successfully. Both candidates start independently from upstream `66fb7b5fb0d70289e6c690753a62c09fb51c7f86`. Splice is the diff b4b1511..01e7e16; frame-state is 01e7e16..79e24f5 with the exact two declaration lines inserted at the existing SetPrimary anchor instead of retaining splice-only context. No source changes to the accepted product branch.
+
+| Candidate | Verified Git tree | VDR 2.8.3 job | VDR 2.8.4 job |
+| --- | --- | --- | --- |
+| Splice only | `21422c2bc69e0dc0cea3ce1246f516b827dbca30` | 149490098638 PASS | 149490098920 PASS |
+| Frame-state only | `d42af465d0a319325cfb0a401e33edd3daed2999` | 149490098080 PASS | 149490098735 PASS |
+
+Actual logs of all four jobs confirm INDEPENDENT_PATCH=PASS, the corresponding extracted C++ contract PASS, and INDEPENDENT_STRICT_BUILD=PASS api=14. The same candidate tree was reported for both VDR versions of each patch. Four candidate.patch artifacts are listed by GitHub as unexpired (contents not independently downloaded/rehashed in this check). These are isolated contract/build checks, not new real-TV tests. The MIT header matches ZapCache d0cc5c4 byte-for-byte (blob af81a547224dae73c626a74e406b0b19f6ddfac8), with retained Debian copyright notice. No independent PR branches or upstream PRs have been created; before publishing, ensure the branch trees match the tested tree IDs and recheck upstream HEAD.
+
+Combined reference real-TV acceptance: see [SuiteOSD ZAP.5 regression](https://github.com/hotzenplotz5/vdr-plugin-suiteosd/blob/8f5892dcf389b56ca710d96332073488d68b310f/docs/zap-regression.md). The latest real replay start/stop, native live handoff, fullscreen and PID stability passed; pause and recording contention are still NOT_VERIFIED. No native statistics callback or prefetch timing change is implied.
