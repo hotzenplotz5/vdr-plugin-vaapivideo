@@ -1,0 +1,64 @@
+name: ZapCache integration build (fork only)
+on:
+  push:
+    branches: [ci/zapcache-support]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          python3 tests/zapcache-contract.py
+          echo "ZAPCACHE_CONTRACT=PASS"
+  resolute:
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        vdr: ["2.8.3", "2.8.4"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build exact product commit using yaVDR headers
+        env:
+          TARGET_VDR: ${{ matrix.vdr }}
+          SOURCE_SHA: 86efce56ce3196050bc75540a8b0e857b1be744e
+        run: |
+          set -euxo pipefail
+          mkdir -p "$RUNNER_TEMP/src" "$RUNNER_TEMP/out"
+          git archive "$SOURCE_SHA" | tar -x -C "$RUNNER_TEMP/src"
+          docker run --rm -e TARGET_VDR -e SOURCE_SHA -v "$RUNNER_TEMP/src:/src:ro" -v "$RUNNER_TEMP/out:/out" ubuntu:26.04 bash -euxc '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update
+            apt-get install -y --no-install-recommends ca-certificates software-properties-common
+            add-apt-repository -y "ppa:seahawk1986-hotmail/vdr-$TARGET_VDR"
+            apt-get update
+            case "$TARGET_VDR" in
+              2.8.3) VDR_PKG=2.8.3-0yavdr0~resolute ;;
+              2.8.4) VDR_PKG=2.8.4-0yavdr1~resolute ;;
+              *) exit 2 ;;
+            esac
+            apt-get install -y --no-install-recommends "vdr-dev=$VDR_PKG" debhelper build-essential pkg-config fakeroot gettext libdrm-dev libva-dev libasound2-dev libavcodec-dev libavfilter-dev libavformat-dev libavutil-dev libswresample-dev
+            dpkg-query -W vdr-dev
+            useradd -m builder
+            cp -a /src /home/builder/vaapivideo
+            chown -R builder:builder /home/builder/vaapivideo
+            runuser -u builder -- bash -euxc "cd /home/builder/vaapivideo; printf \"vdr-plugin-vaapivideo (1.10.1+zapcache1~resolute) resolute; urgency=medium\\n\\n  * Local ZapCache integration test.\\n\\n -- Test Build <noreply@github.com>  Thu, 10 Dec 2026 17:00:00 +0100\\n\" > debian/changelog; chmod +x debian/rules; DEV_WARNINGS=1 DEB_BUILD_OPTIONS=noautodbgsym dpkg-buildpackage -us -uc -b"
+            api=$(pkg-config --variable=apiversion vdr)
+            set -- /home/builder/vdr-plugin-vaapivideo_*_amd64.deb
+            test "$#" -eq 1
+            dpkg-deb -c "$1" | grep -F "libvdr-vaapivideo.so.$api"
+            dpkg-deb -f "$1" Package Version Architecture Depends
+            cp "$1" /out/
+            cd /out
+            printf "source_commit=%s\\nvdr_version=%s\\nvdr_api=%s\\n" "$SOURCE_SHA" "$VDR_PKG" "$api" > source-identity.txt
+            sha256sum ./*.deb > SHA256SUMS
+            echo "VAAPIVIDEO_PACKAGE_BUILD=PASS api=$api"
+          '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vaapivideo-zapcache-resolute-${{ matrix.vdr }}
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: error
