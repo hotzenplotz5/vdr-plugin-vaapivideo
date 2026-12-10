@@ -38,13 +38,13 @@ jobs:
           candidate="$RUNNER_TEMP/candidate"
           mkdir -p "$RUNNER_TEMP/src" "$RUNNER_TEMP/out"
           git worktree add --detach "$candidate" "$UPSTREAM"
-          trap 'git worktree remove --force "$candidate"' EXIT
+          trap 'git -C "$GITHUB_WORKSPACE" worktree remove --force "$candidate"' EXIT
           if [[ "$PATCH_KIND" == splice ]]; then
             git diff --binary "$BASE" "$SPLICE" > "$RUNNER_TEMP/input.patch"
             git -C "$candidate" apply --check "$RUNNER_TEMP/input.patch"
             git -C "$candidate" apply --index "$RUNNER_TEMP/input.patch"
             test -f "$candidate/src/zapcache_service.h"
-            ! grep -Fq 'VaapiVideo-FrameState-v1.0' "$candidate/vaapivideo.cpp"
+            if grep -Fq 'VaapiVideo-FrameState-v1.0' "$candidate/vaapivideo.cpp"; then exit 1; fi
           else
             git diff --binary "$SPLICE" "$COMBINED" -- . ':(exclude)src/device.h' > "$RUNNER_TEMP/input.patch"
             git -C "$candidate" apply --check "$RUNNER_TEMP/input.patch"
@@ -64,7 +64,7 @@ jobs:
           PY
             git -C "$candidate" add src/device.h
             test ! -e "$candidate/src/zapcache_service.h"
-            ! grep -Fq 'InitZapCache' "$candidate/vaapivideo.cpp"
+            if grep -Fq 'InitZapCache' "$candidate/vaapivideo.cpp"; then exit 1; fi
             grep -Fq 'VaapiVideo-FrameState-v1.0' "$candidate/vaapivideo.cpp"
           fi
           git -C "$candidate" diff --cached --check
