@@ -52,13 +52,6 @@ jobs:
               apt-get update
               VDR_PKG=2.8.4-0yavdr1~resolute
               apt-get install -y --no-install-recommends "vdr-dev=$VDR_PKG" debhelper build-essential pkg-config fakeroot gettext libdrm-dev libva-dev libasound2-dev libavcodec-dev libavfilter-dev libavformat-dev libavutil-dev libswresample-dev python3
-              mkdir /template
-              cd /template
-              apt-get download "vdr-plugin-vaapivideo=$ORIGINAL_VERSION"
-              set -- /template/vdr-plugin-vaapivideo_*_amd64.deb
-              test "$#" -eq 1
-              test -f "$1"
-              original="$1"
               useradd -m builder
               cp -a /src /home/builder/vaapivideo
               chown -R builder:builder /home/builder/vaapivideo
@@ -67,18 +60,37 @@ jobs:
               set -- /home/builder/vdr-plugin-vaapivideo_*_amd64.deb
               test "$#" -eq 1
               raw="$1"
-              version="1.10.1+git20261210-$(printf %.8s "$SOURCE_SHA")-0yavdr0~resolute+zapab1"
-              output="/out/vdr-plugin-vaapivideo_${version}_amd64.deb"
-              python3 /repack.py "$original" "$raw" "$output" --version "$version" --original-version "$ORIGINAL_VERSION"
-              printf "source_commit=%s\nvariant=%s\nvdr_version=%s\nvdr_api=14\npackaging_template_version=%s\npackaging_template_sha256=%s\nraw_build_sha256=%s\npurpose=local-hardware-test-only\n" \
-                "$SOURCE_SHA" "$VARIANT" "$VDR_PKG" "$ORIGINAL_VERSION" \
-                "$(sha256sum "$original" | cut -d" " -f1)" "$(sha256sum "$raw" | cut -d" " -f1)" > /out/source-identity.txt
-              cd /out
-              sha256sum ./*.deb > SHA256SUMS
-              echo YAVDR_AB_BUILD=PASS
+              mkdir -p /out/raw /out/yavdr
+              cp "$raw" /out/raw/
+              printf "source_commit=%s\nvariant=%s\nvdr_version=%s\nvdr_api=14\npurpose=raw-build-requires-yavdr-repack\n" "$SOURCE_SHA" "$VARIANT" "$VDR_PKG" > /out/raw/source-identity.txt
+              cp /repack.py /out/raw/yavdr-ab-package.py
+              (cd /out/raw; sha256sum ./*.deb source-identity.txt yavdr-ab-package.py > SHA256SUMS)
+              echo RAW_AB_BUILD=PASS
+              mkdir /template
+              cd /template
+              if apt-get download "vdr-plugin-vaapivideo=$ORIGINAL_VERSION"; then
+                set -- /template/vdr-plugin-vaapivideo_*_amd64.deb
+                test "$#" -eq 1
+                test -f "$1"
+                original="$1"
+                version="1.10.1+git20261210-$(printf %.8s "$SOURCE_SHA")-0yavdr0~resolute+zapab1"
+                output="/out/yavdr/vdr-plugin-vaapivideo_${version}_amd64.deb"
+                python3 /repack.py "$original" "$raw" "$output" --version "$version" --original-version "$ORIGINAL_VERSION"
+                printf "source_commit=%s\nvariant=%s\nvdr_version=%s\nvdr_api=14\npackaging_template_version=%s\npackaging_template_sha256=%s\nraw_build_sha256=%s\npurpose=local-hardware-test-only\n" "$SOURCE_SHA" "$VARIANT" "$VDR_PKG" "$ORIGINAL_VERSION" "$(sha256sum "$original" | cut -d" " -f1)" "$(sha256sum "$raw" | cut -d" " -f1)" > /out/yavdr/source-identity.txt
+                (cd /out/yavdr; sha256sum ./*.deb source-identity.txt > SHA256SUMS)
+                echo YAVDR_AB_BUILD=PASS
+              else
+                echo "YAVDR_AB_REPACK=DEFERRED exact template unavailable; use saved original.deb locally"
+                rmdir /out/yavdr
+              fi
             '
       - uses: actions/upload-artifact@v4
         with:
-          name: vaapivideo-yavdr-2.8.4-ab-${{ matrix.variant }}
-          path: ${{ runner.temp }}/out/
+          name: vaapivideo-2.8.4-ab-raw-${{ matrix.variant }}
+          path: ${{ runner.temp }}/out/raw/
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vaapivideo-yavdr-2.8.4-ab-${{ matrix.variant }}
+          path: ${{ runner.temp }}/out/yavdr/
+          if-no-files-found: ignore
