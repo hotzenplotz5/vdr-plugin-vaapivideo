@@ -21,6 +21,9 @@ jobs:
         vdr: ["2.8.3", "2.8.4"]
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: 86efce56ce3196050bc75540a8b0e857b1be744e
+          persist-credentials: false
       - name: Build exact product commit using yaVDR headers
         env:
           TARGET_VDR: ${{ matrix.vdr }}
