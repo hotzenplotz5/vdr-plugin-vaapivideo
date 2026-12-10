@@ -1,0 +1,84 @@
+name: ZapCache yaVDR A-B hardware test packages (fork only)
+on:
+  push:
+    branches: [ci/zapcache-support]
+    paths:
+      - '.github/workflows/zapcache-yavdr-ab.yml'
+      - 'tests/yavdr-ab-package.py'
+      - 'tests/*zapcache-trace.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  trace-test:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tests/test-zapcache-trace.py
+  packages:
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: baseline
+            source: b4b15115f945b66aa2a48e99fe63a77b05cd6ac1
+          - variant: patched
+            source: 01e7e165223fcb61135559e725801d9d7dbca3c4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build exact source and preserve original yaVDR binary packaging
+        env:
+          SOURCE_SHA: ${{ matrix.source }}
+          VARIANT: ${{ matrix.variant }}
+          ORIGINAL_VERSION: 1.10.1+git20261207-10-0cfec47-0yavdr0~resolute
+        run: |
+          set -euxo pipefail
+          mkdir -p "$RUNNER_TEMP/src" "$RUNNER_TEMP/out"
+          git archive "$SOURCE_SHA" | tar -x -C "$RUNNER_TEMP/src"
+          docker run --rm \
+            -e SOURCE_SHA -e VARIANT -e ORIGINAL_VERSION \
+            -v "$RUNNER_TEMP/src:/src:ro" \
+            -v "$PWD/tests/yavdr-ab-package.py:/repack.py:ro" \
+            -v "$RUNNER_TEMP/out:/out" \
+            ubuntu:26.04 bash -euxc '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update
+              apt-get install -y --no-install-recommends ca-certificates software-properties-common
+              add-apt-repository -y ppa:seahawk1986-hotmail/vdr-2.8.4
+              apt-get update
+              VDR_PKG=2.8.4-0yavdr1~resolute
+              apt-get install -y --no-install-recommends "vdr-dev=$VDR_PKG" debhelper build-essential pkg-config fakeroot gettext libdrm-dev libva-dev libasound2-dev libavcodec-dev libavfilter-dev libavformat-dev libavutil-dev libswresample-dev python3
+              mkdir /template
+              cd /template
+              apt-get download "vdr-plugin-vaapivideo=$ORIGINAL_VERSION"
+              set -- /template/vdr-plugin-vaapivideo_*_amd64.deb
+              test "$#" -eq 1
+              test -f "$1"
+              original="$1"
+              useradd -m builder
+              cp -a /src /home/builder/vaapivideo
+              chown -R builder:builder /home/builder/vaapivideo
+              runuser -u builder -- bash -euxc "cd /home/builder/vaapivideo; printf \"vdr-plugin-vaapivideo (1.10.1+zapab1~resolute) resolute; urgency=medium\\n\\n  * Local A/B test build.\\n\\n -- Test Build <noreply@github.com>  Thu, 10 Dec 2026 17:00:00 +0100\\n\" > debian/changelog; chmod +x debian/rules; DEV_WARNINGS=1 DEB_BUILD_OPTIONS=noautodbgsym dpkg-buildpackage -us -uc -b"
+              test "$(pkg-config --variable=apiversion vdr)" = 14
+              set -- /home/builder/vdr-plugin-vaapivideo_*_amd64.deb
+              test "$#" -eq 1
+              raw="$1"
+              version="1.10.1+git20261210-$(printf %.8s "$SOURCE_SHA")-0yavdr0~resolute+zapab1"
+              output="/out/vdr-plugin-vaapivideo_${version}_amd64.deb"
+              python3 /repack.py "$original" "$raw" "$output" --version "$version" --original-version "$ORIGINAL_VERSION"
+              printf "source_commit=%s\nvariant=%s\nvdr_version=%s\nvdr_api=14\npackaging_template_version=%s\npackaging_template_sha256=%s\nraw_build_sha256=%s\npurpose=local-hardware-test-only\n" \
+                "$SOURCE_SHA" "$VARIANT" "$VDR_PKG" "$ORIGINAL_VERSION" \
+                "$(sha256sum "$original" | cut -d" " -f1)" "$(sha256sum "$raw" | cut -d" " -f1)" > /out/source-identity.txt
+              cd /out
+              sha256sum ./*.deb > SHA256SUMS
+              echo YAVDR_AB_BUILD=PASS
+            '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vaapivideo-yavdr-2.8.4-ab-${{ matrix.variant }}
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: error
