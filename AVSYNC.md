@@ -203,7 +203,12 @@ In steady replay it sits near that cap, so a VPP stall up to ~1.3 s drains the
 reserve instead of the screen. It is the only cushion in synced play: the
 display prerender (below) holds at most one frame. The total depth is published as `publishedDecodedReserveSize` (read via
 `GetDecodedReserveSize()`) so both the decode thread's own backpressure and the
-mediaplayer's demux throttle gate on the *whole* reserve, not one stage.
+mediaplayer's demux throttle gate on the *whole* reserve, not one stage. The decode
+thread adds each batch as it hands it off, so the cap holds while the present thread
+sits in a VSync wait. The present thread republishes the total after every drained
+frame, not only per iteration: without a clock one drain runs a whole reserve out at
+VSync pace, and a total that stale would hold the decode thread back and make the
+EOS drain look stalled.
 
 ### Generation epochs
 
@@ -439,8 +444,9 @@ The `sustained` entry additionally carries the `avg=` (EMA) that triggered it;
 
 When catch-up *cycles* (e.g. a VVC SW decode that can't sustain real time), an
 entry within 2 s of the previous one is not logged; suppressed cycles fold into a
-periodic `catch-up cycling sustained: …` line every 10 s, and the run's total
-`catch-up cycling settled: …` line precedes the next isolated entry.
+periodic `catch-up cycling sustained -- cycles=… drops=… wall=…` line every
+10 s, and the run's remainder, `catch-up cycling settled -- …`, precedes the
+next isolated entry.
 
 The entry (−100 ms) and exit (−50 ms) thresholds give `CORRIDOR` of hysteresis.
 The exit at `−CORRIDOR` is also the **highest threshold guaranteed reachable**:
@@ -489,6 +495,7 @@ runaway guard: if jitterBuf > RESERVE_CAPACITY, drop oldest down to cap
 DropStaleJitterFrames(): bulk-drop heads more than HARD_THRESHOLD behind clock (not paused, not in trick)
 loop:
   if devicePaused and not head.stillPicture:    break                     // Freeze: hold, clock pinned
+  if display mode change pending:               break                     // display refuses frames meanwhile
   if trick || freerun || pendingDrops || !ap:   SyncAndSubmitFrame(head)  // due-gate bypassed
   if stillPicture:                              SyncAndSubmitFrame(head)  // submitted unsynced anyway
   clock = GetClock()
@@ -553,6 +560,12 @@ lifts the hold and the pin together. `devicePaused` is the presentation hold,
 not VDR's paused flag: VDR starts slow motion from a pause without `Play()`
 (`TrickSpeed()` lifts the hold) and pauses it again with a bare `Freeze()`,
 which must stop the picture — trick play included.
+
+A display mode change holds the drain the same way: from the request until the
+modeset is done (~250 ms) the display drops its queue and refuses frames. Submitted
+anyway, a clock-less stream (a video-only file) would lose them at decode speed and
+play fast; with a clock, the held heads that fell behind meet the due-gate. The
+decode thread waits too, as the display rejects frames sized for the outgoing mode.
 
 **Release into an empty queue only.** The display queue is past every sync
 decision and drains at the arrival rate, so extra depth would stay as lag
@@ -930,9 +943,11 @@ through `tsyslog()` (`src/common.h`), one gate on top of VDR's `dsyslog`, so
   reports the current state), **and**
 - VDR's `-l 3` log level.
 
-Gated: the periodic `sync d=…` line, every per-event correction line named
-below, the whole [stream-start trace](#stream-start-trace), and the
-[end-of-stream](#end-of-stream) narration. Not gated: `catch-up cycling
+Gated: every per-event correction line named below, the whole
+[stream-start trace](#stream-start-trace), and the
+[end-of-stream](#end-of-stream) narration. Not gated: the periodic
+[`sync d=…`](#diagnostic-log) line (rate-limited; its `miss` / `drop` /
+`skip` counters sum up the gated lines), `catch-up cycling
 sustained` / `settled`, the `jitterBuf` / handoff overflow lines, the EOS
 outcome (`EOS drained` / `EOS tail …`), and every warning and error — a real
 fault still reports itself at the ordinary log levels, with no extra switch.
@@ -981,7 +996,7 @@ reserve cap). `aq` is ~0 live, at most ~10 in dvbplayer replay and pegged at
 the mediaplayer highwater (32) during file replay — see
 [Audio packet queue](#audio-packet-queue-aq).
 
-Both this line and the per-event lines below require [tracing](#tracing).
+This line needs no [tracing](#tracing); the per-event lines below do.
 
 Each soft / hard event also emits a per-event `tsyslog` line naming the cause
 (`soft-ahead`, `soft-behind`, `hard-ahead live`, `hard-ahead replay`,
@@ -1029,11 +1044,11 @@ excerpt shows where the latency went:
 ```
 device:  trace +1682ms first video PES (pts=…, 1746 bytes)
 device:  trace +1868ms first audio PES (pts=…, 3840 bytes)
-device:  trace +2012ms audio codec mp2 opened (PCM, chained 1-PES confirm), first decodable pts=…
+device:  trace +2012ms audio codec mp2 opened (PCM, chained 1-PES), first decodable pts=…
 audio:   trace +2012ms first ALSA write -- queued from pts=… (1152 frames, delay=1193)
 audio:   trace +2190ms DAC running -- clock anchored, audible from pts=… (ring=302ms)
 device:  trace +2352ms first keyframe PES (h264, pts=…, video PES #40)
-device:  trace +2353ms video codec h264 opened (profile=100, 8-bit), first fed pts=…
+device:  trace +2353ms video codec h264 opened (profile=High, 8-bit), first fed pts=…
 decoder: trace +2357ms first decoded frame pts=… (1280x720 type=I key, after 1 packet(s), filter to build)
 decoder: trace +2399ms first frame presented (freerun) pts=… clock=… -- video +748ms vs audio: still-frame hold …
 display: trace +2411ms first frame committed to CRTC (1920x1080)
@@ -1049,7 +1064,7 @@ ALSA start threshold — nothing is paced before it); the
 still-frame hold, and `A/V locked` is when motion starts in sync (see
 [Stream start](#stream-start)). `after N packet(s)` on the first decoded frame
 exposes the decoder's reorder delay; `filter to build` means the VPP graph was
-built for this frame (the `filter initialized` line follows).
+built for this frame (the `filter: graph built` line follows).
 
 `A/V locked` marks the first frame the audio-clock gate released — everything
 before it was freerun:
