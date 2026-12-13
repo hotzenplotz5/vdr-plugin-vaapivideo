@@ -10,8 +10,15 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 504957a2d6007788743b40e7687e93aa9b32f2cd
+          path: candidate
+          persist-credentials: false
       - run: |
-          python3 tests/zapcache-contract.py
+          mkdir -p candidate/tests
+          cp tests/zapcache-contract.py candidate/tests/
+          python3 candidate/tests/zapcache-contract.py
           echo "ZAPCACHE_CONTRACT=PASS"
   resolute:
     runs-on: ubuntu-26.04
@@ -22,12 +29,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 79e24f58c0e3ca455789f9b57adbeb93f96810d5
+          ref: 504957a2d6007788743b40e7687e93aa9b32f2cd
           persist-credentials: false
       - name: Build exact product commit using yaVDR headers
         env:
           TARGET_VDR: ${{ matrix.vdr }}
-          SOURCE_SHA: 79e24f58c0e3ca455789f9b57adbeb93f96810d5
+          SOURCE_SHA: 504957a2d6007788743b40e7687e93aa9b32f2cd
         run: |
           set -euxo pipefail
           mkdir -p "$RUNNER_TEMP/src" "$RUNNER_TEMP/out"
@@ -48,7 +55,7 @@ jobs:
             useradd -m builder
             cp -a /src /home/builder/vaapivideo
             chown -R builder:builder /home/builder/vaapivideo
-            runuser -u builder -- bash -euxc "cd /home/builder/vaapivideo; printf \"vdr-plugin-vaapivideo (1.10.1+zapcache2~resolute) resolute; urgency=medium\\n\\n  * Local ZapCache integration and fresh frame-state test.\\n\\n -- Test Build <noreply@github.com>  Thu, 10 Dec 2026 17:00:00 +0100\\n\" > debian/changelog; chmod +x debian/rules; DEV_WARNINGS=1 DEB_BUILD_OPTIONS=noautodbgsym dpkg-buildpackage -us -uc -b"
+            runuser -u builder -- bash -euxc "cd /home/builder/vaapivideo; printf \"vdr-plugin-vaapivideo (1.11.0+git20261213-504957a-0yavdr0~resolute+zapcache1) resolute; urgency=medium\\n\\n  * Update upstream 1.11.0 with HEIF and media fixes; preserve ZapCache and fresh frame-state.\\n\\n -- Test Build <noreply@github.com>  Sun, 13 Dec 2026 20:20:00 +0100\\n\" > debian/changelog; chmod +x debian/rules; DEV_WARNINGS=1 DEB_BUILD_OPTIONS=noautodbgsym dpkg-buildpackage -us -uc -b"
             api=$(pkg-config --variable=apiversion vdr)
             set -- /home/builder/vdr-plugin-vaapivideo_*_amd64.deb
             test "$#" -eq 1
@@ -56,12 +63,12 @@ jobs:
             dpkg-deb -f "$1" Package Version Architecture Depends
             cp "$1" /out/
             cd /out
-            printf "source_commit=%s\\nvdr_version=%s\\nvdr_api=%s\\n" "$SOURCE_SHA" "$VDR_PKG" "$api" > source-identity.txt
+            printf "source_commit=%s\\nvdr_version=%s\\nvdr_api=%s\\npurpose=raw-build-requires-yavdr-repack\\n" "$SOURCE_SHA" "$VDR_PKG" "$api" > source-identity.txt
             sha256sum ./*.deb > SHA256SUMS
             echo "VAAPIVIDEO_PACKAGE_BUILD=PASS api=$api"
           '
       - uses: actions/upload-artifact@v4
         with:
-          name: vaapivideo-zapcache2-resolute-${{ matrix.vdr }}
+          name: vaapivideo-1.11.0-zapcache-raw-resolute-${{ matrix.vdr }}
           path: ${{ runner.temp }}/out/
           if-no-files-found: error
