@@ -1246,6 +1246,11 @@ auto cAudioProcessor::ProbeSinkCaps() -> void {
         dsyslog("vaapivideo/audio: sink PCM capabilities: maxCh=%u rates=[%s] speakers=[%s] (0x%02x)",
                 sinkCaps.pcmMaxChannels, rates.empty() ? "48000Hz (default)" : rates.c_str(),
                 FormatSpeakerAlloc(sinkCaps.speakerAlloc).c_str(), sinkCaps.speakerAlloc);
+        for (const auto &profile : sinkCaps.pcmProfiles) {
+            dsyslog("vaapivideo/audio: sink LPCM SAD maxCh=%u rateMask=0x%02x depthMask=0x%02x",
+                    profile.maxChannels, static_cast<unsigned>(profile.rateMask),
+                    static_cast<unsigned>(profile.depthMask));
+        }
     } else {
         // Don't cache the miss: an all-zero/absent ELD often means the receiver is off or asleep, and becomes valid
         // after a wake/hotplug. Re-probing on the next call lets multichannel light up without a VDR restart.

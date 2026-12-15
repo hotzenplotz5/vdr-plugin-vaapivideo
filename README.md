@@ -367,6 +367,12 @@ DTS stream (it carries no profile) and an HD carrier the device refuses get
 the DTS core, which every DTS decoder plays. DTS Express and other streams
 without a core are decoded to PCM.
 
+Development precision diagnostics: the existing HDMI ELD parser now retains
+each LPCM SAD's channel count, rate and 16/20/24-bit mask together (logged
+as `sink LPCM SAD`). An advertised capability is not proof of ALSA or HDMI
+output precision. Current decoded PCM output remains S16; passthrough is
+unchanged.
+
 **`PCM channels`** — applies whenever audio is decoded to PCM (no passthrough,
 or a codec without IEC61937 framing such as AAC or MP2):
 
