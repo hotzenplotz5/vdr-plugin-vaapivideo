@@ -216,6 +216,16 @@ $(PROBE_BIN): $(PROBE_SRC) Makefile $(BUILD_FLAGS)
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(shell $(PKG_CONFIG) --cflags $(PROBE_PKGS)) \
 		$< $(shell $(PKG_CONFIG) --libs $(PROBE_PKGS)) -o $@
 
+# CPU-only still-master test: discard unreferenced decoder/display functions
+# so the executable needs no VDR runtime, DRM device or plugin installation.
+.PHONY: test-still-master
+test-still-master:
+	@set -e; tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT; \
+	$(CXX) $(CXXFLAGS) -UNDEBUG -fno-lto -ffunction-sections -fdata-sections \
+	  tests/still-master.cpp src/image.cpp src/filter.cpp \
+	  $(LDFLAGS) -Wl,--gc-sections -o "$tmp/still-master" $(LDLIBS); \
+	"$tmp/still-master"
+
 # Format source code using clang-format
 indent:
 	@echo "Formatting source code..."
