@@ -370,8 +370,11 @@ without a core are decoded to PCM.
 Development precision diagnostics: the existing HDMI ELD parser now retains
 each LPCM SAD's channel count, rate and 16/20/24-bit mask together (logged
 as `sink LPCM SAD`). An advertised capability is not proof of ALSA or HDMI
-output precision. Current decoded PCM output remains S16; passthrough is
-unchanged.
+output precision. Decoded PCM now tries S32_LE on a fresh non-converting
+ALSA handle when the exact LPCM mode advertises 24 bits and the configured
+handle reports at least 24 significant bits. Refused/unknown modes retain
+S16_LE. IEC61937 passthrough remains strictly S16_LE. Physical HDMI
+acceptance and MP3 24-bit producer support are still pending.
 
 **`PCM channels`** — applies whenever audio is decoded to PCM (no passthrough,
 or a codec without IEC61937 framing such as AAC or MP2):

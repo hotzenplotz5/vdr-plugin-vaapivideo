@@ -14,6 +14,7 @@
 
 #include "audio.h"
 #include "caps.h"
+#include "pcm-samples.h"
 #include "common.h"
 #include "config.h"
 #include "stream.h"
@@ -93,7 +94,7 @@ constexpr int AUDIO_ALSA_BUFFER_MS = 800;
 constexpr int AUDIO_ALSA_EAGAIN_WAIT_LIMIT = 400;
 constexpr int AUDIO_ALSA_EAGAIN_WAIT_MS = 5; ///< snd_pcm_wait() slice taken while the ring has no room
 constexpr int AUDIO_ALSA_ERROR_LIMIT = 5;    ///< Consecutive snd_pcm_writei failures before device reopen
-/// Sample format of every ALSA open; WriteToAlsa() reinterprets the bytes as int16_t.
+/// IEC61937 carrier and conservative PCM fallback. Wide PCM is negotiated separately.
 constexpr snd_pcm_format_t AUDIO_ALSA_FORMAT = SND_PCM_FORMAT_S16_LE;
 static_assert(AUDIO_ALSA_START_MS < AUDIO_ALSA_BUFFER_MS, "the ring must hold the start cushion plus write headroom");
 /// Recovery cascades tolerated with no decoded frame before the sink asks the PES feed to re-detect. Each cascade is
@@ -1400,6 +1401,7 @@ auto cAudioProcessor::CloseDevice() -> void {
     codecRedetectRequested.store(false, std::memory_order_relaxed);
     alsaPassthroughActive.store(false, std::memory_order_release);
     alsaFrameBytes.store(0, std::memory_order_release);
+    alsaSampleBytes.store(2, std::memory_order_release);
     alsaChannels.store(0, std::memory_order_relaxed);
     alsaSampleRate.store(0, std::memory_order_relaxed);
     outputChannelsChangePending.store(false, std::memory_order_relaxed);
@@ -1529,15 +1531,23 @@ auto cAudioProcessor::CloseDevice() -> void {
         dsyslog("vaapivideo/audio: snd_pcm_hw_params_get_rate failed: %s", snd_strerror(err));
         return false;
     }
-    alsaChannels.store(configuredChannels, std::memory_order_release);
-    alsaSampleRate.store(configuredRate, std::memory_order_release);
-
-    const auto frameBytes = snd_pcm_frames_to_bytes(handle, 1);
-    if (frameBytes <= 0) {
-        dsyslog("vaapivideo/audio: snd_pcm_frames_to_bytes returned no frame size");
+    const auto sampleBytes = format == SND_PCM_FORMAT_S32_LE ? 4U : 2U;
+    if (format == SND_PCM_FORMAT_S32_LE &&
+        (!sinkCaps.SupportsPcm24(configuredChannels, configuredRate) ||
+         snd_pcm_hw_params_get_sbits(hwParams) < 24)) {
+        dsyslog("vaapivideo/audio: wide PCM rejected: sink mode or significant bits insufficient");
         return false;
     }
 
+    const auto frameBytes = snd_pcm_frames_to_bytes(handle, 1);
+    if (frameBytes <= 0 || static_cast<size_t>(frameBytes) != static_cast<size_t>(configuredChannels) * sampleBytes) {
+        dsyslog("vaapivideo/audio: unexpected ALSA physical frame size");
+        return false;
+    }
+
+    alsaChannels.store(configuredChannels, std::memory_order_release);
+    alsaSampleRate.store(configuredRate, std::memory_order_release);
+    alsaSampleBytes.store(sampleBytes, std::memory_order_release);
     alsaFrameBytes.store(static_cast<size_t>(frameBytes), std::memory_order_release);
 
     // Multichannel PCM only: learn the device's channel order so EmitConvertedPcm() can permute swr's output to
@@ -1622,18 +1632,31 @@ auto cAudioProcessor::CloseDevice() -> void {
     // From the last known input count: the producer's hint, later the decoded frame's true layout.
     const unsigned pcmChannels = SelectOutputChannels(inputChannels.load(std::memory_order_relaxed));
     for (const unsigned channels : {pcmChannels, 2U}) {
-        if (!ReopenAlsaHandle(handle, false)) {
-            return false;
+        // A wide container is only attempted for an explicitly advertised
+        // 24-bit mode, with ALSA automatic format/channel/volume conversion
+        // disabled. Any rejection uses the original S16 path on a fresh handle.
+        bool opened = false;
+        if (sinkCaps.SupportsPcm24(channels, streamRate) && ReopenAlsaHandle(handle, true)) {
+            SetIec958NonAudio(false);
+            opened = ConfigureAlsaParams(handle, SND_PCM_FORMAT_S32_LE, channels, streamRate, true);
         }
-        SetIec958NonAudio(false);
-        if (ConfigureAlsaParams(handle, AUDIO_ALSA_FORMAT, channels, streamRate, true)) {
+        if (!opened) {
+            if (!ReopenAlsaHandle(handle, false)) {
+                return false;
+            }
+            SetIec958NonAudio(false);
+            opened = ConfigureAlsaParams(handle, AUDIO_ALSA_FORMAT, channels, streamRate, true);
+        }
+        if (opened) {
             alsaHandle = handle;
             if (channels < pcmChannels) {
                 // Pin the ceiling the device accepts, or the next decoded frame asks for more again: a reopen loop.
                 pcmChannelCeiling.store(channels, std::memory_order_release);
             }
-            isyslog("vaapivideo/audio: %s @ %uHz %uch on '%s'", wantPassthrough ? "PCM fallback" : "opened PCM",
-                    alsaSampleRate.load(std::memory_order_relaxed), channels, alsaDeviceName.c_str());
+            isyslog("vaapivideo/audio: %s @ %uHz %uch %s on '%s'", wantPassthrough ? "PCM fallback" : "opened PCM",
+                    alsaSampleRate.load(std::memory_order_relaxed), channels,
+                    alsaSampleBytes.load(std::memory_order_relaxed) == 4 ? "S32_LE (24+ significant bits)" : "S16_LE",
+                    alsaDeviceName.c_str());
             return true;
         }
         if (channels <= 2) {
@@ -1941,11 +1964,14 @@ auto cAudioProcessor::CloseDecoder() -> void {
         // radio) keeps its pitch instead of playing fast.
         const unsigned deviceRate = alsaSampleRate.load(std::memory_order_relaxed);
         const int outRate = deviceRate > 0 ? static_cast<int>(deviceRate) : frame->sample_rate;
+        const unsigned sampleBytes = alsaSampleBytes.load(std::memory_order_acquire);
+        const auto outFormat = sampleBytes == 4 ? AV_SAMPLE_FMT_S32 : AV_SAMPLE_FMT_S16;
 
         // The whole layout, not the count: quad and 4.0 (or 5.1 and 6.0) mix to different speakers.
         if (swrCtx &&
             (frameFmt != swrFormat || av_channel_layout_compare(&frame->ch_layout, &swrLayout) != 0 ||
-             std::cmp_not_equal(outCh, swrOutChannels) || frame->sample_rate != swrInRate || outRate != swrOutRate)) {
+             std::cmp_not_equal(outCh, swrOutChannels) || frame->sample_rate != swrInRate || outRate != swrOutRate ||
+             outFormat != swrOutFormat)) {
             ResetResampler();
         }
 
@@ -1953,12 +1979,13 @@ auto cAudioProcessor::CloseDecoder() -> void {
             AVChannelLayout outLayout{};
             av_channel_layout_default(&outLayout, static_cast<int>(outCh));
 
-            const int ret = swr_alloc_set_opts2(&swrCtx, &outLayout, AV_SAMPLE_FMT_S16, outRate, &frame->ch_layout,
+            const int ret = swr_alloc_set_opts2(&swrCtx, &outLayout, outFormat, outRate, &frame->ch_layout,
                                                 frameFmt, frame->sample_rate, 0, nullptr);
 
             if (ret < 0 || !swrCtx || swr_init(swrCtx) < 0) {
-                esyslog("vaapivideo/audio: swr_alloc_set_opts2 failed for %s %dch %dHz -> s16 %uch %dHz",
-                        av_get_sample_fmt_name(frameFmt), frameCh, frame->sample_rate, outCh, outRate);
+                esyslog("vaapivideo/audio: swr_alloc_set_opts2 failed for %s %dch %dHz -> %s %uch %dHz",
+                        av_get_sample_fmt_name(frameFmt), frameCh, frame->sample_rate,
+                        av_get_sample_fmt_name(outFormat), outCh, outRate);
                 ResetResampler();
                 return false;
             }
@@ -1971,15 +1998,17 @@ auto cAudioProcessor::CloseDecoder() -> void {
             swrInRate = frame->sample_rate;
             swrOutChannels = static_cast<int>(outCh);
             swrOutRate = outRate;
-            dsyslog("vaapivideo/audio: initialized swresample for %s %dch %dHz -> s16 %uch %dHz",
-                    av_get_sample_fmt_name(frameFmt), frameCh, frame->sample_rate, outCh, outRate);
+            swrOutFormat = outFormat;
+            dsyslog("vaapivideo/audio: initialized swresample for %s %dch %dHz -> %s %uch %dHz",
+                    av_get_sample_fmt_name(frameFmt), frameCh, frame->sample_rate,
+                    av_get_sample_fmt_name(outFormat), outCh, outRate);
         }
 
         const int estimatedOut = swr_get_out_samples(swrCtx, frame->nb_samples);
         const int maxOutSamples = std::max(estimatedOut, frame->nb_samples) + 128;
-        std::vector<uint8_t> convertedBuffer(static_cast<size_t>(maxOutSamples) * outCh * 2);
+        std::vector<uint8_t> convertedBuffer(static_cast<size_t>(maxOutSamples) * outCh * sampleBytes);
 
-        // Interleaved S16 is a single plane.
+        // Interleaved S16/S32 uses one plane.
         const std::array<uint8_t *, 1> outPlanes{convertedBuffer.data()};
         // extended_data, not data: a planar layout with more than eight channels has more planes than data[] holds.
         const int converted =
@@ -2003,7 +2032,7 @@ auto cAudioProcessor::CloseDecoder() -> void {
         }
 
         const bool writeOk = EmitConvertedPcm(std::span<uint8_t>(convertedBuffer), static_cast<unsigned>(converted),
-                                              outCh, expectedGeneration);
+                                              outCh, static_cast<unsigned>(outRate), sampleBytes, expectedGeneration);
         av_frame_unref(frame.get());
 
         if (!writeOk) {
@@ -2016,12 +2045,14 @@ auto cAudioProcessor::CloseDecoder() -> void {
         if (swrCtx && swrOutChannels > 0) {
             if (const int pendingOut = swr_get_out_samples(swrCtx, 0); pendingOut > 0) {
                 const auto outCh = static_cast<unsigned>(swrOutChannels);
-                std::vector<uint8_t> tail(static_cast<size_t>(pendingOut + 128) * outCh * 2);
+                const unsigned sampleBytes = swrOutFormat == AV_SAMPLE_FMT_S32 ? 4U : 2U;
+                const auto rate = static_cast<unsigned>(swrOutRate);
+                std::vector<uint8_t> tail(static_cast<size_t>(pendingOut + 128) * outCh * sampleBytes);
                 const std::array<uint8_t *, 1> outPlanes{tail.data()};
                 const int converted = swr_convert(swrCtx, outPlanes.data(), pendingOut + 128, nullptr, 0);
                 if (converted > 0 && clearGeneration.load(std::memory_order_acquire) == expectedGeneration) {
                     (void)EmitConvertedPcm(std::span<uint8_t>(tail), static_cast<unsigned>(converted), outCh,
-                                           expectedGeneration);
+                                           rate, sampleBytes, expectedGeneration);
                 }
             }
         }
@@ -2036,41 +2067,18 @@ auto cAudioProcessor::CloseDecoder() -> void {
     return true;
 }
 
-namespace {
-
-/// PCM bytes as S16 samples, in place. Sound: the output is locked to S16 (ConfigureAlsaParams()), and the
-/// callers' vector storage is int16_t-aligned.
-[[nodiscard]] auto S16Samples(std::span<uint8_t> pcm) noexcept -> std::span<int16_t> {
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast) -- S16 by contract, see above
-    return {reinterpret_cast<int16_t *>(pcm.data()), pcm.size() / sizeof(int16_t)};
-}
-
-} // namespace
-
 [[nodiscard]] auto cAudioProcessor::EmitConvertedPcm(std::span<uint8_t> pcm, unsigned frames, unsigned outCh,
+                                                     unsigned rate, unsigned sampleBytes,
                                                      uint32_t expectedGeneration) -> bool {
-    // Permute swr's FFmpeg-order interleaved output into the device's channel slots (ProbeDeviceChannelOrder()).
-    // No-op when the packed count is 0 (device matches swr / order unreadable). The count guard also drops a
-    // torn read against an in-flight reopen -- the caller's generation check drops such frames anyway.
-    if (const uint64_t packed = channelReorder.load(std::memory_order_acquire); (packed & 0xFU) == outCh && outCh > 2) {
-        int16_t *const samples = S16Samples(pcm).data();
-        std::array<int16_t, 8> slotSamples{};
-        for (unsigned f = 0; f < frames; ++f) {
-            int16_t *base = samples + (static_cast<size_t>(f) * outCh);
-            for (unsigned slot = 0; slot < outCh; ++slot) {
-                slotSamples.at(slot) = base[(packed >> (4U * (slot + 1U))) & 0xFU];
-            }
-            for (unsigned slot = 0; slot < outCh; ++slot) {
-                base[slot] = slotSamples.at(slot);
-            }
-        }
-    }
-    // Released across the write: a teardown holds `mutex` while it waits for decoderMutex. It bumps clearGeneration
-    // first, which the final check sees.
+    const size_t bytes = static_cast<size_t>(frames) * outCh * sampleBytes;
+    if (bytes > pcm.size() || (sampleBytes != 2 && sampleBytes != 4)) return false;
+    pcm = pcm.first(bytes);
+    const auto packed = channelReorder.load(std::memory_order_acquire);
+    if (!vaapi_pcm::Permute(pcm, frames, outCh, sampleBytes, packed)) return false;
+    // The write takes mutex; teardown can take decoderMutex while it holds mutex.
     decoderMutex.Unlock();
-    // Clock advances by the real output count (== nb_samples unless swr resamples / rebuffers).
-    const bool written = WritePcmToAlsa(pcm.first(static_cast<size_t>(frames) * outCh * 2),
-                                        pcmNextPts.load(std::memory_order_relaxed), frames, expectedGeneration);
+    const bool written = WritePcmToAlsa(pcm, pcmNextPts.load(std::memory_order_relaxed), frames,
+                                        expectedGeneration, outCh, rate, sampleBytes);
     decoderMutex.Lock();
     return written && clearGeneration.load(std::memory_order_acquire) == expectedGeneration;
 }
@@ -2108,7 +2116,8 @@ auto cAudioProcessor::OpenDecoder() -> void {
 
     // Packets carry 90 kHz timestamps; libavcodec needs the unit to trim skip samples (encoder delay, end padding).
     ctx->pkt_timebase = AVRational{.num = 1, .den = 90000};
-    ctx->request_sample_fmt = AV_SAMPLE_FMT_S16;
+    // Keep the decoder's natural precision. The negotiated sink conversion
+    // (including the S16 fallback) is owned by DecodeToPcm().
     ctx->sample_rate = std::max(streamParams.sampleRate, 0);
     // CAREFUL turns on the AC-3/E-AC-3/DTS frame CRC check (FFmpeg skips it by default): a frame damaged in reception
     // is then concealed (the last block repeats) instead of decoded into a burst of noise.
@@ -2195,6 +2204,7 @@ auto cAudioProcessor::ResetResampler() noexcept -> void {
     swrInRate = 0;
     swrOutChannels = 0;
     swrOutRate = 0;
+    swrOutFormat = AV_SAMPLE_FMT_NONE;
 }
 
 // ============================================================================
@@ -2381,7 +2391,8 @@ auto cAudioProcessor::ResetPlaybackClock() -> void {
 }
 
 [[nodiscard]] auto cAudioProcessor::WritePcmToAlsa(std::span<const uint8_t> data, int64_t startPts90k, unsigned frames,
-                                                   uint32_t expectedGeneration) -> bool {
+                                                   uint32_t expectedGeneration, unsigned pcmChannels,
+                                                   unsigned pcmRate, unsigned pcmSampleBytes) -> bool {
     // Serializes ALSA write, seqlock publish and pcmNextPts advance against CloseDevice() and ResetPlaybackClock();
     // WriteToAlsa()'s recovery re-locks it recursively. pcmNextPts advances here, not at the call sites, so a
     // generation bump or a failed write leaves it intact.
@@ -2390,6 +2401,17 @@ auto cAudioProcessor::ResetPlaybackClock() -> void {
     // Pre-write gate: don't write old-era bytes to a freshly re-prepared ALSA handle.
     if (clearGeneration.load(std::memory_order_acquire) != expectedGeneration) [[unlikely]] {
         return true;
+    }
+    // A recovery/reopen can change physical width without a codec-era bump.
+    // Never reinterpret old S32 bytes as S16 or advance the clock for them.
+    if (pcmSampleBytes != 0 &&
+        (alsaPassthroughActive.load(std::memory_order_relaxed) ||
+         pcmChannels != alsaChannels.load(std::memory_order_relaxed) ||
+         pcmRate != alsaSampleRate.load(std::memory_order_relaxed) ||
+         pcmSampleBytes != alsaSampleBytes.load(std::memory_order_relaxed) ||
+         !vaapi_pcm::MatchesGeometry(data.size(), frames, pcmChannels, pcmSampleBytes,
+                                    alsaFrameBytes.load(std::memory_order_relaxed)))) {
+        return false;
     }
     if (!WriteToAlsa(data)) {
         return false;
@@ -2479,8 +2501,8 @@ auto cAudioProcessor::ResetPlaybackClock() -> void {
     } else if (!passthrough && currentVolume != 255) {
         // PCM partial attenuation, on a copy: `data` is the caller's. Passthrough is only ever muted (above).
         scaledBuffer.assign(data.begin(), data.end());
-        for (int16_t &sample : S16Samples(scaledBuffer)) {
-            sample = static_cast<int16_t>((sample * currentVolume) / 255);
+        if (!vaapi_pcm::Scale(scaledBuffer, alsaSampleBytes.load(std::memory_order_relaxed), currentVolume)) {
+            return false;
         }
         data = std::span<const uint8_t>(scaledBuffer.data(), scaledBuffer.size());
     }
