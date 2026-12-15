@@ -95,6 +95,10 @@ auto main() -> int {
     dev.ExternalStill(req);
     assert(!req.accepted);
     dev.transferring = false;
+    dev.hdr = false;
+    dev.ExternalStill(req);
+    assert(!req.accepted && !req.token);
+    dev.hdr = true;
     dev.ExternalStill(req);
     assert(req.accepted && req.token);
     const auto token = req.token;

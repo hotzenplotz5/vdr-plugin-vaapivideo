@@ -4162,7 +4162,8 @@ auto cVaapiDevice::ExternalStill(VaapiStillRequest_v1_0 &request) -> void {
             return;
         }
         const cMutexLock lock(&stillMutex);
-        if (!IsHardwareReady() || !IsPrimaryDevice(false) || !Replaying() || Transferring()) {
+        if (!IsHardwareReady() || !IsPrimaryDevice(false) || !Replaying() || Transferring() ||
+            (!IsHdrStillOutputAllowed(StreamHdrKind::Hdr10) && !IsHdrStillOutputAllowed(StreamHdrKind::Hlg))) {
             return;
         }
         request.token = externalStillLease.Acquire();
