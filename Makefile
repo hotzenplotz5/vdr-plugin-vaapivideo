@@ -220,11 +220,11 @@ $(PROBE_BIN): $(PROBE_SRC) Makefile $(BUILD_FLAGS)
 # so the executable needs no VDR runtime, DRM device or plugin installation.
 .PHONY: test-still-master
 test-still-master:
-	@set -e; tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT; \
+	@set -e; tmp=$$(mktemp -d); trap 'rm -f "$$tmp/still-master"; rmdir "$$tmp"' EXIT; \
 	$(CXX) $(CXXFLAGS) -UNDEBUG -fno-lto -ffunction-sections -fdata-sections \
 	  tests/still-master.cpp src/image.cpp src/filter.cpp \
-	  $(LDFLAGS) -Wl,--gc-sections -o "$tmp/still-master" $(LDLIBS); \
-	"$tmp/still-master"
+	  $(LDFLAGS) -Wl,--gc-sections -o "$$tmp/still-master" $(LDLIBS); \
+	"$$tmp/still-master"
 
 # Format source code using clang-format
 indent:
