@@ -16,6 +16,7 @@ jobs:
           python3 tests/zapcache-contract.py
           g++ -std=c++20 -Wall -Wextra -Werror -I. tests/still-lease.cpp -o /tmp/still-lease
           /tmp/still-lease
+          python3 tests/still-device-contract.py
   resolute:
     runs-on: ubuntu-26.04
     strategy:

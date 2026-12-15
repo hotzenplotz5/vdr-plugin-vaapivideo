@@ -10,11 +10,13 @@
 // Acquire: foreground VDR thread, current attached cControl, video-only mode.
 // Begin: increasing sequence before enqueueing each new picture; invalidates old work.
 // Present: worker thread, borrowed RGB48LE bytes valid for the duration of the call.
-// Release: after stopping/joining the worker, or before switching to SDR fallback.
+// Fallback: current sequence only; retire HDR and queue SDR black, keep the lease.
+// A stale worker must never Release a newer request; Release is session teardown.
+// Release: after stopping/joining the worker, or when closing the foreground OSD.
 // No caller pointers retained; no private FFmpeg/C++ object crosses this boundary.
 // A successful Present means queued, not physically displayed.
 // Release retires repaint state and requests SDR black if an external picture was queued.
-enum class VaapiStillOp : std::uint32_t { Acquire, Begin, Present, Release };
+enum class VaapiStillOp : std::uint32_t { Acquire, Begin, Present, Fallback, Release };
 struct VaapiStillRequest_v1_0 {
     std::uint32_t size{sizeof(VaapiStillRequest_v1_0)};
     VaapiStillOp op{VaapiStillOp::Acquire};

@@ -4177,6 +4177,19 @@ auto cVaapiDevice::ExternalStill(VaapiStillRequest_v1_0 &request) -> void {
         }
         return;
     }
+    if (request.op == VaapiStillOp::Fallback) {
+        const cMutexLock lock(&stillMutex);
+        if (!externalStillLease.Current(request.token, request.sequence)) {
+            return;
+        }
+        RetireExternalStillLocked();
+        request.accepted = !externalStillQueued ||
+                           (IsHardwareReady() && SubmitBlackFrame());
+        if (request.accepted) {
+            externalStillQueued = false;
+        }
+        return;
+    }
     if (request.op == VaapiStillOp::Release) {
         const cMutexLock lock(&stillMutex);
         if (!externalStillLease.Owns(request.token)) {
