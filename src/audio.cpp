@@ -1443,7 +1443,10 @@ auto cAudioProcessor::CloseDevice() -> void {
         return false;
     }
 
-    if (const int err = snd_pcm_hw_params_set_rate_resample(handle, hwParams, allowResample ? 1 : 0); err < 0) {
+    // Wide PCM, like the IEC61937 carrier, must not be silently converted
+    // by ALSA. The original S16 PCM path retains its rate-near fallback.
+    const bool exactRate = !allowResample || format == SND_PCM_FORMAT_S32_LE;
+    if (const int err = snd_pcm_hw_params_set_rate_resample(handle, hwParams, exactRate ? 0 : 1); err < 0) {
         dsyslog("vaapivideo/audio: rate-resample mode not supported: %s", snd_strerror(err));
         return false;
     }
@@ -1451,8 +1454,8 @@ auto cAudioProcessor::CloseDevice() -> void {
     // set_rate_near takes the closest rate the device offers; strict set_rate either gets the exact rate or fails,
     // so it needs no post-check.
     unsigned actualRate = rate;
-    if (const int err = allowResample ? snd_pcm_hw_params_set_rate_near(handle, hwParams, &actualRate, nullptr)
-                                      : snd_pcm_hw_params_set_rate(handle, hwParams, actualRate, 0);
+    if (const int err = exactRate ? snd_pcm_hw_params_set_rate(handle, hwParams, actualRate, 0)
+                                  : snd_pcm_hw_params_set_rate_near(handle, hwParams, &actualRate, nullptr);
         err < 0) {
         dsyslog("vaapivideo/audio: %uHz sample rate not supported: %s", rate, snd_strerror(err));
         return false;
