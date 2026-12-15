@@ -1949,8 +1949,20 @@ auto cAudioProcessor::CloseDecoder() -> void {
             continue;
         }
 
-        const auto frameFmt = static_cast<AVSampleFormat>(frame->format);
+        auto frameFmt = static_cast<AVSampleFormat>(frame->format);
         const int frameCh = frame->ch_layout.nb_channels;
+
+        // A DVD LPCM stream can carry a complete 24-bit pair followed by
+        // a single 16-bit stereo frame. Normalize only this packed PCM
+        // case before swr so a depth change cannot discard its filter tail.
+        std::vector<int32_t> dvdPcm;
+        if (decoder->codec_id == AV_CODEC_ID_PCM_DVD && frameCh == 2 && frameFmt == AV_SAMPLE_FMT_S16) {
+            dvdPcm.resize(static_cast<size_t>(frame->nb_samples) * 2U);
+            if (!vaapi_pcm::PromoteS16({frame->data[0], dvdPcm.size() * sizeof(int16_t)}, dvdPcm)) {
+                return false;
+            }
+            frameFmt = AV_SAMPLE_FMT_S32;
+        }
 
         // The decoded frame's layout is authoritative (the producer only guessed, such as stereo before the first
         // AAC 5.1 frame). A reopen needs `mutex`, which must not be waited for under decoderMutex: flag it for
@@ -2014,8 +2026,10 @@ auto cAudioProcessor::CloseDecoder() -> void {
         // Interleaved S16/S32 uses one plane.
         const std::array<uint8_t *, 1> outPlanes{convertedBuffer.data()};
         // extended_data, not data: a planar layout with more than eight channels has more planes than data[] holds.
-        const int converted =
-            swr_convert(swrCtx, outPlanes.data(), maxOutSamples, frame->extended_data, frame->nb_samples);
+        const uint8_t *dvdPlanes[] = {reinterpret_cast<const uint8_t *>(dvdPcm.data())};
+        const int converted = dvdPcm.empty()
+            ? swr_convert(swrCtx, outPlanes.data(), maxOutSamples, frame->extended_data, frame->nb_samples)
+            : swr_convert(swrCtx, outPlanes.data(), maxOutSamples, dvdPlanes, frame->nb_samples);
 
         if (converted < 0) [[unlikely]] {
             esyslog("vaapivideo/audio: swr_convert failed: %s", AvErr(converted).data());

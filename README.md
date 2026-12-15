@@ -374,7 +374,12 @@ output precision. Decoded PCM now tries S32_LE on a fresh non-converting
 ALSA handle when the exact LPCM mode advertises 24 bits and the configured
 handle reports at least 24 significant bits. Refused/unknown modes retain
 S16_LE. IEC61937 passthrough remains strictly S16_LE. Physical HDMI
-acceptance and MP3 24-bit producer support are still pending.
+acceptance is still pending. The optional read-only VDR-Lpcm24-v1.0 service
+reports DVD LPCM decode compatibility only for the ready primary device.
+Packed stereo S16 remainder packets are promoted to S32 before the existing
+resampler so alternating 16/24-bit packets retain the same filter history.
+The paired MP3 producer can use complete 24-bit groups; the physical sink
+may still fall back to S16.
 
 **`PCM channels`** — applies whenever audio is decoded to PCM (no passthrough,
 or a codec without IEC61937 framing such as AAC or MP2):

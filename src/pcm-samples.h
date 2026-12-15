@@ -35,6 +35,19 @@ inline auto Permute(std::span<uint8_t> pcm, unsigned frames, unsigned channels,
     return true;
 }
 
+// Exact promotion of signed packed S16 to FFmpeg's full-scale S32.
+// Keeping the swr input format constant preserves its delay line across
+// 24-bit DVD LPCM groups and 16-bit remainder packets.
+inline auto PromoteS16(std::span<const uint8_t> in, std::span<int32_t> out) noexcept -> bool {
+    if (in.size() % sizeof(int16_t) != 0 || in.size() / sizeof(int16_t) != out.size()) return false;
+    for (size_t i = 0; i < out.size(); ++i) {
+        int16_t sample{};
+        std::memcpy(&sample, in.data() + i * sizeof(sample), sizeof(sample));
+        out[i] = static_cast<int32_t>(sample) * 65536;
+    }
+    return true;
+}
+
 template<class Sample>
 inline auto ScaleTyped(std::span<uint8_t> pcm, int volume) noexcept -> void {
     for (size_t pos = 0; pos < pcm.size(); pos += sizeof(Sample)) {

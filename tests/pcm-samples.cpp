@@ -32,5 +32,12 @@ auto main() -> int {
     assert(vaapi_pcm::MatchesGeometry(32, 4, 2, 4, 8));
     assert(!vaapi_pcm::MatchesGeometry(32, 4, 2, 4, 4));
     assert(!vaapi_pcm::MatchesGeometry(32, 8, 2, 4, 8));
+    const auto narrow = Bytes(std::vector<int16_t>{-32768, 32767, -1, 0, 1});
+    std::array<int32_t, 5> promoted{};
+    assert(vaapi_pcm::PromoteS16(narrow, promoted));
+    assert(promoted[0] == std::numeric_limits<int32_t>::min());
+    assert(promoted[1] == 2147418112);
+    assert(promoted[2] == -65536 && promoted[3] == 0 && promoted[4] == 65536);
+    assert(!vaapi_pcm::PromoteS16(narrow, std::span<int32_t>(promoted).first(4)));
     std::puts("PCM_SAMPLE_WIDTH_VOLUME_GEOMETRY=PASS");
 }
