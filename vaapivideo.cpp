@@ -1132,6 +1132,19 @@ auto cVaapiVideoPlugin::Service(const char *serviceId, void *data) -> bool {
         return false;
     }
 
+    if (std::strcmp(serviceId, "VaapiVideo-Still-v1.0") == 0) {
+        if (data != nullptr) {
+            auto &request = *static_cast<VaapiStillRequest_v1_0 *>(data);
+            if (request.size == sizeof(request)) {
+                request.accepted = false;
+                if (vaapiDevice) {
+                    vaapiDevice->ExternalStill(request);
+                }
+            }
+        }
+        return true;
+    }
+
     // Optional read-only main-thread preview contract. No playback mutation.
     if (std::strcmp(serviceId, "VaapiVideo-FrameState-v1.0") == 0) {
         if (data != nullptr) {

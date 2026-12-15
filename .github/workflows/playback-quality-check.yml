@@ -12,7 +12,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: python3 tests/zapcache-contract.py
+      - run: |
+          python3 tests/zapcache-contract.py
+          g++ -std=c++20 -Wall -Wextra -Werror -I. tests/still-lease.cpp -o /tmp/still-lease
+          /tmp/still-lease
   resolute:
     runs-on: ubuntu-26.04
     strategy:

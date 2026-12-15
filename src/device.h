@@ -11,6 +11,8 @@
 #include "caps.h"
 #include "common.h"
 #include "zapcache_service.h"
+#include "still-lease.h"
+#include "still-service.h"
 
 #include <atomic>
 #include <cstddef>
@@ -377,6 +379,8 @@ class cVaapiDevice : public cDevice {
 
     /// Stop holding the still: it stays on screen until something replaces it, but is no longer repainted.
     auto ClearStill() -> void;
+    auto ExternalStill(VaapiStillRequest_v1_0 &request) -> void;
+    auto SetExternalStillMode(bool videoOnly) -> void;
     /// Show @p image (nullptr: none) letterboxed, with @p caption ('\n'-separated lines) below it, or centered
     /// alone. HDR goes out as HDR where the setting and the sink allow, else tone-mapped; a captioned still is SDR.
     /// Held until ClearStill() or ClearForMediaPlayer(). False when it never reached the display queue. CPU work:
@@ -738,6 +742,10 @@ class cVaapiDevice : public cDevice {
     /// Serializes still renders (the demux thread's PresentStill() against the tick's repaint, so an older still
     /// never lands over a newer one) and guards the held still below. Before vaDriverMutex.
     cMutex stillMutex;
+    StillLease externalStillLease; ///< External picture lifetime, under stillMutex
+    bool externalStillHeld{false}; ///< Held master belongs to external gallery
+    bool externalStillQueued{false}; ///< External frame may remain on scanout
+    auto RetireExternalStillLocked() -> void;
     uint64_t stillPaintAttemptGeneration{0};      ///< Mode generation stillPaintAttempts counts for
     int stillPaintAttempts{0};                    ///< Paints of the held still in stillPaintAttemptGeneration
     std::string stillCaption;                     ///< Caption of the held still
