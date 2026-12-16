@@ -782,10 +782,17 @@ auto cAudioProcessor::AdoptStreamParams(const AudioStreamParams &params) -> void
     const cMutexLock lock(mutex.get());
 
     // Probe first, so ShouldUsePassthrough() and the fast path below see the current ELD.
+    const bool hadEld = sinkCaps.hasEld;
     ProbeSinkCaps();
 
     const bool wantPassthrough = ShouldUsePassthrough(params);
     const bool currentlyPassthrough = alsaPassthroughActive.load(std::memory_order_relaxed);
+    // Retry wide PCM once when a previously absent ELD first advertises it.
+    // If ALSA rejects S32, the existing S16 fallback must not reopen on every packet.
+    const bool latePcm24 = !hadEld && !wantPassthrough && !currentlyPassthrough && alsaHandle != nullptr &&
+                           alsaSampleBytes.load(std::memory_order_relaxed) == 2 &&
+                           sinkCaps.SupportsPcm24(SelectOutputChannels(params.channels),
+                                                  static_cast<unsigned>(params.sampleRate));
 
     // Against the owned copy: the previous caller's buffer may be gone (AudioStreamInfo::extradata is non-owning).
     const auto storedSize = static_cast<int>(storedExtradata.size());
@@ -810,7 +817,7 @@ auto cAudioProcessor::AdoptStreamParams(const AudioStreamParams &params) -> void
     // reporting success.
     if (streamParams.codecId == params.codecId && streamParams.profile == params.profile &&
         streamParams.sampleRate == params.sampleRate && streamParams.channels == params.channels && extradataMatches &&
-        !containerFormatChanged && wantPassthrough == currentlyPassthrough && hasActivePipeline) {
+        !containerFormatChanged && !latePcm24 && wantPassthrough == currentlyPassthrough && hasActivePipeline) {
         // OpenDecoder()'s reset is skipped here: clear the recovery evidence, or an unconsumed redetect flag of a
         // prior era fires spuriously.
         cascadeRecoveryCount.store(0, std::memory_order_relaxed);
@@ -854,7 +861,8 @@ auto cAudioProcessor::AdoptStreamParams(const AudioStreamParams &params) -> void
     // carrier (AC-3 -> DTS at 48 kHz 2ch) needs the reopen too, or every burst fails to wrap.
     const bool needsReconfig = !initialized.load(std::memory_order_relaxed) || alsaHandle == nullptr ||
                                currentlyPassthrough != wantPassthrough || targetRate != currentAlsaRate ||
-                               targetChannels != currentAlsaChannels || (wantPassthrough && decoderConfigChanged);
+                               targetChannels != currentAlsaChannels || latePcm24 ||
+                               (wantPassthrough && decoderConfigChanged);
 
     // Bump clearGeneration before the teardown: Action() may hold a dequeued packet of the old codec era, which must
     // be dropped rather than fed to the fresh decoder. Not every caller ran Clear() first.
@@ -866,6 +874,9 @@ auto cAudioProcessor::AdoptStreamParams(const AudioStreamParams &params) -> void
     }
 
     if (needsReconfig) {
+        if (latePcm24) {
+            isyslog("vaapivideo/audio: late HDMI ELD advertises 24-bit PCM -- renegotiating ALSA format");
+        }
         if (oldCodecId != AV_CODEC_ID_NONE && !currentlyPassthrough) {
             CloseDecoder();
         }
@@ -1677,15 +1688,25 @@ auto cAudioProcessor::PerformPassthroughRecheck() -> void {
     if (alsaHandle == nullptr || streamParams.codecId == AV_CODEC_ID_NONE) {
         return; // nothing open: the next open reads the mode anyway
     }
+    const bool hadEld = sinkCaps.hasEld;
     ProbeSinkCaps(); // as on an open: retries an ELD read that failed then (AVR asleep), a no-op once cached
     const bool wantPassthrough = ShouldUsePassthrough(streamParams);
-    if (wantPassthrough == alsaPassthroughActive.load(std::memory_order_relaxed)) {
+    const bool currentlyPassthrough = alsaPassthroughActive.load(std::memory_order_relaxed);
+    const bool latePcm24 = !hadEld && !wantPassthrough && !currentlyPassthrough &&
+                           alsaSampleBytes.load(std::memory_order_relaxed) == 2 &&
+                           sinkCaps.SupportsPcm24(SelectOutputChannels(inputChannels.load(std::memory_order_relaxed)),
+                                                  static_cast<unsigned>(std::max(streamParams.sampleRate, 0)));
+    if (wantPassthrough == currentlyPassthrough && !latePcm24) {
         return; // decision unchanged: AAC/MP2 decode either way, Auto on a sink without support stays PCM
     }
 
-    isyslog("vaapivideo/audio: passthrough mode %s -- reopening %s as %s",
-            PassthroughModeName(vaapiConfig.passthroughMode.load(std::memory_order_relaxed)),
-            avcodec_get_name(streamParams.codecId), wantPassthrough ? "passthrough" : "PCM");
+    if (latePcm24) {
+        isyslog("vaapivideo/audio: late HDMI ELD advertises 24-bit PCM -- renegotiating ALSA format");
+    } else {
+        isyslog("vaapivideo/audio: passthrough mode %s -- reopening %s as %s",
+                PassthroughModeName(vaapiConfig.passthroughMode.load(std::memory_order_relaxed)),
+                avcodec_get_name(streamParams.codecId), wantPassthrough ? "passthrough" : "PCM");
+    }
 
     // Same reopen as ReconfigurePcmOutput(): no clearGeneration bump, the queued packets belong to this stream.
     // The decoder stays open in both modes (ApplyStreamParams() opens it for passthrough too), so the PCM side
@@ -1696,7 +1717,7 @@ auto cAudioProcessor::PerformPassthroughRecheck() -> void {
         needsFlush.store(true, std::memory_order_release); // the decoder's history predates passthrough
     }
     if (!OpenAlsaDevice()) {
-        esyslog("vaapivideo/audio: failed to reopen the device after the passthrough change");
+        esyslog("vaapivideo/audio: failed to reopen the device after sink or passthrough change");
     }
 }
 
