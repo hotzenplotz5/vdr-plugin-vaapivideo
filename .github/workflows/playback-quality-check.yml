@@ -1,7 +1,7 @@
 name: Playback quality native build (fork only)
 on:
   push:
-    branches: [work/playback-quality]
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
