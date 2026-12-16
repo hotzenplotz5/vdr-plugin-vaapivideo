@@ -17,12 +17,12 @@ the plugin refuses to start without it.
 
 | Component   | Capabilities                                                                                       |
 |-------------|----------------------------------------------------------------------------------------------------|
-| Decode      | MPEG-2, H.264 (incl. High 10), HEVC (incl. Main 10), AV1 Main / Main 10, VP9 (incl. Profile 2), VVC — hardware (VAAPI) with per-profile software fallback |
+| Decode      | MPEG-2, H.264 (incl. High 10), HEVC (incl. Main 10), AV1 Main / Main 10, VP9 (incl. Profile 2), VVC — hardware (VAAPI) with per-profile software fallback (MPEG-2 4:2:2, as in XDCAM HD422, always decodes in software) |
 | Filters     | Deinterlace and DAR-preserving scale — hardware (VAAPI VPP) or software (bwdif, swscale); opt-in denoise and sharpen, hardware or software (hqdn3d, unsharp) |
 | Audio       | PCM decode/downmix with sink-driven multichannel output; IEC61937 passthrough (AC-3, E-AC-3, DTS, DTS-HD, TrueHD) |
 | Display     | DRM atomic mode-setting, double-buffered page-flip, BT.709 SDR + BT.2020 HDR10/HLG passthrough, optional runtime resolution / refresh-rate matching |
 | OSD         | True-color hardware overlay on a dedicated DRM plane, alpha-blended over the video plane           |
-| Mediaplayer | Local files (MP4, MKV, TS, WebM, …), http(s)/ftp URLs, m3u/m3u8 playlists, trick play (fast/slow, forward/backward), audio-track switching, text and bitmap (DVB, PGS, VobSub) subtitles, resume bookmarks — see [Mediaplayer](#mediaplayer) |
+| Mediaplayer | Local files (MP4, MKV, TS, MPG, MXF, WebM, raw H.265, …), music with cover art, pictures and slideshows (incl. HEIC/HEIF and HDR AVIF/JXL/PNG), http(s)/ftp URLs, m3u/m3u8 playlists, trick play (fast/slow, forward/backward), audio-track switching, text and bitmap (DVB, PGS, VobSub) subtitles, resume bookmarks — see [Mediaplayer](#mediaplayer) |
 | DVD         | Output for the dvd plugin: menus, still frames, DVD subtitles, AC-3/DTS/LPCM/MPEG audio — see [DVD plugin](#dvd-plugin) |
 | Ambient light | The video on screen, scaled down on the GPU, sent to a Hyperion.ng server, or one of Hyperion's effects picked by remote — see [Ambient light](#ambient-light) |
 | A/V sync    | Audio-mastered, EMA-smoothed, proportional with hard-transient bypass — see [AVSYNC.md](AVSYNC.md) |
@@ -367,6 +367,20 @@ DTS stream (it carries no profile) and an HD carrier the device refuses get
 the DTS core, which every DTS decoder plays. DTS Express and other streams
 without a core are decoded to PCM.
 
+Development precision diagnostics: the existing HDMI ELD parser now retains
+each LPCM SAD's channel count, rate and 16/20/24-bit mask together (logged
+as `sink LPCM SAD`). An advertised capability is not proof of ALSA or HDMI
+output precision. Decoded PCM now tries S32_LE on a fresh non-converting
+ALSA handle when the exact LPCM mode advertises 24 bits and the configured
+handle reports at least 24 significant bits. Refused/unknown modes retain
+S16_LE. IEC61937 passthrough remains strictly S16_LE. Physical HDMI
+acceptance is still pending. The optional read-only VDR-Lpcm24-v1.0 service
+reports DVD LPCM decode compatibility only for the ready primary device.
+Packed stereo S16 remainder packets are promoted to S32 before the existing
+resampler so alternating 16/24-bit packets retain the same filter history.
+The paired MP3 producer can use complete 24-bit groups; the physical sink
+may still fall back to S16.
+
 **`PCM channels`** — applies whenever audio is decoded to PCM (no passthrough,
 or a codec without IEC61937 framing such as AAC or MP2):
 
@@ -465,7 +479,8 @@ the HDMI 3D variant for a declared-3D file; see [3D](#3d)).
   aligned, and `GRAB` screenshots are widened back to square pixels. The mode
   inventory tags such modes `[anamorphic 64:45]`.
 
-Switches happen **proactively** when the mediaplayer opens a file, and
+Switches happen **proactively** when the mediaplayer opens a file (music and
+pictures go back to the default mode), and
 **reactively** for live TV and recordings once the stream's timing is stable
 (1.5 s stability, at most one switch per 3 s — rapid zapping produces at most
 one switch, on the channel you stayed on). Trick play never triggers a switch.
@@ -535,9 +550,10 @@ never written to `setup.conf` — only the five level definitions persist.
 ## Mediaplayer
 
 An integrated player for local files, http(s)/ftp URLs, and m3u/m3u8
-playlists. Demuxing is done by libavformat; the demuxed packets feed the same
-decoder, filter, and display pipeline as live TV, so HDR passthrough,
-deinterlacing, and IEC61937 audio passthrough work identically.
+playlists: video, music and pictures. Demuxing is done by libavformat; the
+demuxed packets feed the same decoder, filter, and display pipeline as live
+TV, so HDR passthrough, deinterlacing, and IEC61937 audio passthrough work
+identically.
 
 ### Starting playback
 
@@ -549,10 +565,22 @@ deinterlacing, and IEC61937 audio passthrough work identically.
   hidden files included, in the background. Nothing outside `--media-dir` is
   deleted, and folders only when it is not `/`, which would put the whole
   system in reach. Symlinks are removed, never followed, and a delete stops at
-  a mount point. The browser lists `.mp4 .mkv .avi .mov .ts .m4v .webm` plus
-  `.m3u/.m3u8`, and no hidden (dot) entries.
+  a mount point. The browser lists video (`.mp4 .mkv .avi .mov .ts .m4v
+  .webm .mpg .mpeg .mxf .h265`), music (`.mp3 .flac .ogg .oga .opus .m4a
+  .m4b .aac .ac3 .eac3 .dts .wav .aif .aiff .wma .mka .ape .wv .mpc`),
+  pictures (`.jpg .jpeg .jfif .png .webp .bmp .gif .tif .tiff .heic .heif`,
+  plus `.avif` and `.jxl` when FFmpeg has a software decoder for them) and
+  `.m3u/.m3u8`, but no hidden (dot) entries. The extension only decides the
+  listing: FFmpeg recognizes the content, so a webcam's `.h265` that holds
+  H.264 or MPEG-TS plays too. A raw stream has no timestamps; its frames are
+  timed by the frame rate its headers declare, else 25 fps.
+  `OK` on a song or a picture plays the folder's files of that kind, starting
+  at the one under the cursor. `Blue` lists the resume bookmarks (position,
+  file, folder relative to `--media-dir`). For a file the browser lists,
+  `OK` there opens its folder with the cursor on the file; a second `OK`
+  resumes it.
 - **SVDRP** — `PLUG vaapivideo PLAY <uri>` accepts any URI libavformat can
-  open (a video stream is required — audio-only formats are not supported).
+  open: video, music or a picture.
 - **Remote key** — bind `@vaapivideo Down Ok` to a key in `keymacros.conf`,
   or just `@vaapivideo` with **Quick action** set to `mediaplayer`, which
   also hides the main-menu entry (see [Manual zoom](#manual-zoom)).
@@ -571,7 +599,7 @@ deinterlacing, and IEC61937 audio passthrough work identically.
 | `Blue`                     | Cycle manual zoom                                  |
 | `Audio`                    | Audio-track menu                                   |
 | `Subtitles`                | Subtitle-track menu                                |
-| `Prev` / `Next`            | Jump to start / end; `Next` on a live stream skips to the next entry |
+| `Prev` / `Next`            | Jump to start / end; `Prev` in an entry's first 3 s goes to the previous entry, `Next` on a live stream or a song skips to the next one |
 | `Back` / `Stop`            | Return to the file browser                         |
 
 Rapid seek presses sum (`Right` three times = +30 s), also after a jump
@@ -596,6 +624,49 @@ rewind smoothness depends on the file's keyframe interval; audio and
 subtitles are off during all trick modes, and reaching the file start while
 rewinding resumes normal playback.
 
+### Music
+
+A music file plays over its cover: the picture embedded in the file (ID3,
+FLAC, MP4, Ogg, Matroska and WMA covers; the front cover when there are
+several), else `cover`, `folder` or `front` (`.jpg`, `.png`, …) from the
+file's folder. Below it the title, artist and album and the position in the
+playlist are shown; without a cover only the text. The replay title becomes
+`Artist - Title` from the file's tags. Music returns the display to its
+default mode, since there is no frame rate to match, and the trick-play keys
+do nothing. A file that cannot be opened is skipped, so one broken track does
+not end the album.
+
+### Pictures
+
+Pictures are decoded in software, so every format FFmpeg reads works the
+same: JPEG, PNG, WebP, BMP, GIF (first frame), TIFF, HEIC/HEIF, AVIF and JPEG
+XL. The tile grids that cameras write to HEIF and AVIF are put back together at
+the file's bit depth. Each picture is converted once into a master of at most
+3840×2160 and fitted to the screen from there, so a mode change only repaints
+it.
+
+- **Upright** — the EXIF orientation (all eight cases) is applied.
+- **Correct colors** — tagged pictures keep their matrix and range, and a
+  wider gamut (Display P3) is converted to BT.709; untagged YUV is read as
+  BT.601 full range, as JPEG and WebP define it. Transparency is composited
+  over black; CMYK, 16-bit and grayscale pictures convert too.
+- **HDR** — a PQ or HLG picture (AVIF, JPEG XL, PNG with cICP) goes out as
+  HDR where `HDR passthrough` would allow it for video. Otherwise it is tone
+  mapped: diffuse white (203 nits) stays near white and everything brighter
+  is rolled off up to the picture's own measured peak, so highlights keep
+  their detail instead of clipping. HDR pictures and the gamut conversion
+  need FFmpeg's `zscale` filter (built with libzimg).
+
+| Key                    | Action                                   |
+|------------------------|------------------------------------------|
+| `Left`/`Right`, `Prev`/`Next` | Previous / next picture           |
+| `Play` / `Up`          | Start the slideshow (5 s per picture)    |
+| `Pause` / `Down`       | Stop the slideshow                       |
+| `OK`                   | Toggle the replay bar (picture n of N)   |
+| `Back` / `Stop`        | Return to the file browser               |
+
+Like music, a picture shows in the default display mode.
+
 ### Tracks and subtitles
 
 The **Audio** key opens VDR's standard track menu for files with multiple
@@ -619,7 +690,13 @@ The player keeps resume bookmarks for the five most recently stopped files in
 `setup.conf`. Restarting one of them, from the browser or SVDRP `PLAY`,
 resumes at its saved position; playing to the end resets it, and a file played
 to the end gives up its place, so the slots go to files with something left to
-watch. Playlists, URLs and unseekable streams always start from the beginning.
+watch. A song played on its own starts over; only music of 20 minutes or more
+(an audiobook, a long mix) is resumed. A playlist or a folder started from the
+browser remembers the entry it stopped in and the position there, and an m3u
+starts again at the most recently stopped of its entries; an entry played
+through or skipped gives up its bookmark, so an album usually takes one slot.
+A bookmark belongs to the file, shared by every playlist and symlink that names
+it. URLs, unseekable streams and pictures always start from the beginning.
 In the browser the status line shows the saved position of the file under the
 cursor. Each time the browser opens it drops the bookmarks of deleted or
 renamed files; bookmarks for files on media that is offline (an unmounted
@@ -678,11 +755,13 @@ atomic — a stream change never leaves stale HDR signaling on the wire.
   combinations that would produce a black screen are still refused.
 - **off** — always use the SDR path.
 
-Tone mapping is deliberately **not** implemented: HDR content forced through
-the SDR path shows clipped highlights and washed-out color, which is why
-`auto` is the default. VP9 HDR needs container color tags (Matroska/WebM),
-which the mediaplayer forwards to the decoder; an untagged HDR file cannot be
-distinguished from SDR and plays as SDR.
+Video is deliberately **not** tone mapped: HDR content forced through the SDR
+path shows clipped highlights and washed-out color, which is why `auto` is the
+default. HDR pictures are tone mapped (see [Pictures](#pictures)): a still can
+measure its own peak, which a stream cannot know in advance. VP9 HDR needs
+container color tags (Matroska/WebM), which the mediaplayer forwards to the
+decoder; an untagged HDR file cannot be distinguished from SDR and plays as
+SDR.
 
 ### Dolby Vision
 
@@ -812,7 +891,7 @@ and the OSD stays out.
 | `PLUG vaapivideo MODE`         | Display-mode inventory, active/default mode, current match decision |
 | `PLUG vaapivideo DETA`         | Detach from DRM/VAAPI hardware (release for other apps)    |
 | `PLUG vaapivideo ATTA`         | Re-attach to DRM/VAAPI hardware as the primary device and resume output |
-| `PLUG vaapivideo PLAY <uri>`   | Start mediaplayer on a file, URL, or `.m3u/.m3u8` playlist |
+| `PLUG vaapivideo PLAY <uri>`   | Start mediaplayer on a file (video, music, picture), URL, or `.m3u/.m3u8` playlist |
 | `PLUG vaapivideo ZOOM [next\|0-5]` | Cycle manual zoom (`next`) or select a stop (0 = off)  |
 | `PLUG vaapivideo TRACE [on\|off]` | Turn A/V-sync and stream-start tracing on or off (no argument queries) |
 | `PLUG vaapivideo AMBI [video\|off\|<effect>]` | Show the ambient light, its status and Hyperion's effects, or pick the video, nothing, or an effect (name case-insensitive) |
@@ -929,6 +1008,21 @@ switch to, so do it by hand (`Ctrl+Alt+F<n>`) before the `ATTA`.
 is one of them.
 
 
+## Optional ZapCache integration
+
+When [zapcache](https://github.com/rellla/vdr-plugin-zapcache) is installed, VAAPIVideo uses its existing
+`ZapCache-v1.0` output service for live transfer channel switches. The cache supplies buffered TS packets before
+the first matching live packet; the packets go through VDR's normal TS/PES demux and the existing audio/video
+pipeline. The nominal audio start cushion (300 ms) is shared with the existing ALSA configuration, not changed.
+ZapCache retains ownership of tuner selection, packet matching, buffering and retry policy. There are no new
+build dependencies, settings or VDR-core changes. Without the service, or outside normal live transfer,
+`PlayTs()` delegates to VDR as before. Detached output reports that the cache is unavailable.
+
+The unmodified MIT-licensed `src/zapcache_service.h` is from ZapCache 0.4.0,
+[upstream d0cc5c4](https://github.com/rellla/vdr-plugin-zapcache/blob/d0cc5c49cb0e8da105b639601e062788ca3f54c7/zapcache_service.h).
+The service usage follows the existing drmdevice integration. For comparing switch latency, use the existing
+VAAPIVideo `--trace` milestones and ZapCache `STAT`; this change does not add separate A/V-sync or frame-correction statistics.
+
 ## Inter-plugin service API
 
 Other plugins can query device state via VDR's `cPlugin::Service()` interface:
@@ -965,15 +1059,15 @@ Passing `data == nullptr` acts as a capability probe — `Service()` returns
 | Perf    | High CPU on encrypted HD             | Software CSA descrambling (CAM/softcam), not the plugin — a CI+ CAM offloads it |
 
 Increase the VDR log verbosity with `-l 3` to capture decoder, display, and
-audio diagnostics.
+audio diagnostics, including the periodic A/V-sync line `sync d=… avg=…` — see
+[AVSYNC.md](AVSYNC.md#diagnostic-log).
 
-The A/V-sync and channel-switch diagnostics need one switch more, because they
-narrate the presentation thread frame by frame: run VDR at `-l 3` *and* turn
-tracing on, either with the plugin's `-t` / `--trace` option or at runtime with
-`svdrpsend PLUG vaapivideo TRACE on`. That yields
+The detailed A/V-sync and channel-switch diagnostics need one switch more,
+because they narrate the presentation thread frame by frame: run VDR at `-l 3`
+*and* turn tracing on, either with the plugin's `-t` / `--trace` option or at
+runtime with `svdrpsend PLUG vaapivideo TRACE on`. That yields
 
-- the periodic `sync d=… avg=…` line plus a line per drop, skip and catch-up —
-  see [AVSYNC.md](AVSYNC.md#diagnostic-log), and
+- a line per drop, skip and catch-up, and
 - for slow channel switches (picture or sound arriving late), the `trace +Nms …`
   timeline: first audio/video PES, first keyframe, codec open, first decoded /
   presented / committed frame, DAC start, A/V lock, all relative to the same
@@ -1124,3 +1218,19 @@ full rules are in `.github/copilot-instructions.md`.
 
 [AGPL-3.0-or-later](LICENSE) — Copyright © 2026 Dirk Nehring.
 Modified distributions must publish their source under the same terms.
+
+### Optional native preview frame-state service
+
+`VaapiVideo-FrameState-v1.0` takes a `uint64_t *` (or null for discovery).
+Call only on the VDR main thread. Zero means no ready primary VAAPIVideo
+hardware. Otherwise the high 63 bits identify the current display stream
+generation; the low bit becomes one after a successful non-synthetic
+fresh video-plane commit in that generation. The generation changes at
+BeginStreamSwitch under the existing import lock. Re-presenting the previous
+buffer, OSD-only commits and synthetic black/splash frames do not set it.
+Compare generations only across a switch in the same display lifetime;
+the value is not a channel ID, a persistent identifier, a page-flip
+timestamp or evidence of continuous motion/audio lock. Consumers can leave
+an opaque preview placeholder up until the new generation is ready.
+No change to the actual decode, buffering, audio, fullscreen or scanout
+policy. The service is optional; no other plugin is required.

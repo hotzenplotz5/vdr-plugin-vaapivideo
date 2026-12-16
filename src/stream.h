@@ -28,8 +28,13 @@
 /// Audio elementary stream descriptor. Designated-initializer call sites (audio.cpp) depend on the
 /// field order.
 struct AudioStreamInfo {
-    uint64_t channelMask{0};             ///< Container's native speaker mask, read for raw PCM only; 0 = unknown
-    int channels{0};                     ///< Source channel count: raw PCM's input layout, else a hint
+    // Container framing, read only by decoders without in-band configuration (raw PCM, WMA, ADPCM, APE); 0 =
+    // unknown, as on the PES path.
+    int64_t bitRate{0};                  ///< Container bit rate (WMA sizes its frames by it)
+    int bitsPerCodedSample{0};           ///< Bits per coded sample (APE, ADPCM)
+    int blockAlign{0};                   ///< Bytes per coded block (WMA, ADPCM)
+    uint64_t channelMask{0};             ///< Container's native speaker mask; 0 = unknown
+    int channels{0};                     ///< Source channel count: the input layout of such a decoder, else a hint
     AVCodecID codecId{AV_CODEC_ID_NONE}; ///< FFmpeg codec identifier
     const uint8_t *extradata{nullptr};   ///< Non-owning; caller owns the buffer lifetime
     int extradataSize{0};                ///< Byte length of @c extradata
@@ -48,8 +53,8 @@ enum class BitDepth : uint8_t {
 /// Video elementary stream descriptor: everything the decoder needs to select a
 /// backend and configure the filter chain. Filled by ProbeVideoSps() (PES path) or
 /// from AVCodecParameters (mediaplayer). Numeric fields default to unknown/unspecified;
-/// hasSps tells a partial guess from authoritative values. Chroma subsampling is not
-/// tracked: the whole pipeline (VA surfaces, scale_vaapi, DRM scanout) is 4:2:0 only.
+/// hasSps tells a partial guess from authoritative values. Chroma subsampling is tracked
+/// only where it picks the backend: the VA-API pipeline is 4:2:0 only.
 struct VideoStreamInfo {
     // --- Codec and coded format ---
     BitDepth bitDepth{BitDepth::k8};     ///< Luma bit-depth (drives backend selection)
@@ -60,6 +65,7 @@ struct VideoStreamInfo {
     int extradataSize{0};                ///< Byte length of @c extradata
     bool hasSps{false};              ///< True iff authoritative: in-band parameter set parsed, or container-supplied
     int level{0};                    ///< Codec level (level_idc or general_level_idc)
+    bool mpeg2Chroma422{false};      ///< MPEG-2 with 4:2:2 chroma (422 or High profile): software decode only
     int profile{AV_PROFILE_UNKNOWN}; ///< Codec profile, such as AV_PROFILE_HEVC_MAIN_10
 
     // --- Frame rate, scan and 3D ---
@@ -232,10 +238,6 @@ class IMediaSource {
     // ========================================================================
     // === PACKET INPUT ===
     // ========================================================================
-    /// Drop buffered data after a seek; the next ReadPacket() resumes there, even after
-    /// AVERROR_EOF. Serialized with ReadPacket() like every call (see the class contract).
-    virtual auto Flush() -> void = 0;
-
     /// Pull one tracked packet in demux order. Returns 0 on success (@p stream names its
     /// kind), AVERROR(EAGAIN) when none is ready yet (network sources, an interrupted read),
     /// AVERROR_EOF at end of input, or AVERROR_EXIT when stopped. @p out must be blank on entry

@@ -139,6 +139,7 @@ SOURCES = $(PLUGIN).cpp \
           src/display.cpp \
           src/filter.cpp \
           src/hyperion.cpp \
+          src/image.cpp \
           src/mediaplayer.cpp \
           src/osd.cpp \
           src/pes.cpp \
@@ -214,6 +215,25 @@ probe: $(PROBE_BIN)
 $(PROBE_BIN): $(PROBE_SRC) Makefile $(BUILD_FLAGS)
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(shell $(PKG_CONFIG) --cflags $(PROBE_PKGS)) \
 		$< $(shell $(PKG_CONFIG) --libs $(PROBE_PKGS)) -o $@
+
+# CPU-only still-master test: discard unreferenced decoder/display functions
+# so the executable needs no VDR runtime, DRM device or plugin installation.
+.PHONY: test-still-master
+test-still-master:
+	@set -e; tmp=$$(mktemp -d); trap 'rm -f "$$tmp/still-master"; rmdir "$$tmp"' EXIT; \
+	$(CXX) $(CXXFLAGS) -UNDEBUG -fno-lto -ffunction-sections -fdata-sections \
+	  tests/still-master.cpp src/image.cpp src/filter.cpp \
+	  $(LDFLAGS) -Wl,--gc-sections -o "$$tmp/still-master" $(LDLIBS); \
+	"$$tmp/still-master"
+
+# CPU-only test of real ELD capability parsing, no ALSA or DRM device.
+.PHONY: test-pcm-precision-caps
+test-pcm-precision-caps:
+	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	$(CXX) $(CXXFLAGS) -UNDEBUG -fno-lto -ffunction-sections -fdata-sections \
+	  tests/pcm-precision-caps.cpp src/caps.cpp \
+	  $(LDFLAGS) -Wl,--gc-sections -o "$$tmp/pcm-precision-caps" $(LDLIBS); \
+	"$$tmp/pcm-precision-caps"
 
 # Format source code using clang-format
 indent:

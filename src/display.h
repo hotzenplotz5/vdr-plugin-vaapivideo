@@ -173,6 +173,11 @@ class cVaapiDisplay : public cThread {
     [[nodiscard]] auto HasFrameInFlight() const noexcept -> bool {
         return frameInFlight.load(std::memory_order_acquire);
     }
+    /// True from RequestDisplayMode() until the display thread has serviced it. Meanwhile the queue is dropped
+    /// and SubmitFrame() refuses frames, so the decoder holds them.
+    [[nodiscard]] auto IsModeChangePending() const noexcept -> bool {
+        return modeRequestPending.load(std::memory_order_acquire) || modesetActive.load(std::memory_order_acquire);
+    }
     /// Reference the latest committed video picture for the Hyperion client; `frame` stays null while the serial is
     /// still @p lastSerial. No download and no log, unlike GrabDisplayedFrame(), so polling is cheap. A picture kept
     /// up over a stream switch, a notice or black frame, a modeset and an off-screen window count as no video.
@@ -201,6 +206,10 @@ class cVaapiDisplay : public cThread {
     auto ArmStartTrace(uint64_t epochMs) noexcept -> void;
     /// Gate frame delivery and hold importMutex while the codec is torn down; pair with EndStreamSwitch().
     auto BeginStreamSwitch() -> void;
+    /// Main-thread service snapshot: generation in high bits, low bit = fresh visible video commit.
+    [[nodiscard]] auto GetFrameState() const noexcept -> uint64_t {
+        return frameState.load(std::memory_order_acquire);
+    }
     auto DisarmStartTrace() noexcept -> void; ///< Drop the pending stream-start milestone.
     /// Release importMutex and resume frame delivery after a channel switch.
     auto EndStreamSwitch() -> void;
@@ -422,6 +431,8 @@ class cVaapiDisplay : public cThread {
     /// queue, run the ALLOW_MODESET commit and invalidate the cached plane properties; on success, also
     /// drop both framebuffers and republish the output geometry.
     auto PerformDisplayModeChange() -> void;
+    /// Read the actual CRTC; restore the cached mode only when it has drifted.
+    auto RecoverDisplayMode() -> void;
     /// Publish @p mode's geometry to the lock-free getters and remap the scanout rects into the
     /// new mode. Shared by Initialize() and PerformDisplayModeChange().
     auto PublishOutputGeometry(const drmModeModeInfo &mode) -> void;
@@ -520,6 +531,7 @@ class cVaapiDisplay : public cThread {
     /// cTimeMs::Now() of the latest fresh-frame commit; 0 = none since the last stream switch. Gates the
     /// underrun tracker.
     std::atomic<uint64_t> lastFrameCommitMs{0};
+    std::atomic<uint64_t> frameState{2}; ///< Generation/ready; writers serialized by importMutex
     std::atomic<bool> syncSleeping{false}; ///< Decoder is in a sync-correction sleep; suppresses the underrun log
     /// Decoder is in trick play (slow-paced commits expected); suppresses underrun log
     std::atomic<bool> trickActive{false};
@@ -563,6 +575,7 @@ class cVaapiDisplay : public cThread {
     // === FRAMES AND PAGE FLIPS ===
     // ========================================================================
     cTimeMs atomicFailureLogCooldown{0}; ///< Rate-limits commit-failure logs; display-thread-only like CommitRequest
+    bool displayRecoveryPending{false}; ///< Initial readback or a rate-limited failed-flip check; display thread only.
     /// Bumped each time a frame becomes pendingBuffer (guarded by bufferMutex); RefShownSurface() reports it.
     uint64_t commitSerial{};
     DrmFramebuffer displayedBuffer; ///< Previous fb: still scanned out until pendingBuffer's flip lands

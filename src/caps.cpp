@@ -195,13 +195,13 @@ auto ProbeGpuCaps(std::string_view renderNode) noexcept -> std::optional<GpuCaps
     if (const char *vendorStr = vaQueryVendorString(vaDisplay); vendorStr != nullptr) {
         caps.vendorName = vendorStr;
     }
-    isyslog("vaapivideo/caps: VA-API driver -- %s", caps.vendorName.empty() ? "(unknown)" : caps.vendorName.c_str());
+    isyslog("vaapivideo/caps: VA-API driver '%s'", caps.vendorName.empty() ? "(unknown)" : caps.vendorName.c_str());
 
     // Probe 8-bit and 10-bit independently per codec: a driver may list Main10 without Main, so
     // neither bit implies the other. Only the codecs the plugin decodes are probed.
     const int maxProfiles = vaMaxNumProfiles(vaDisplay);
     if (maxProfiles <= 0) [[unlikely]] {
-        esyslog("vaapivideo/caps: vaMaxNumProfiles failed");
+        esyslog("vaapivideo/caps: VPP probe failed -- vaMaxNumProfiles error");
         return std::nullopt;
     }
     std::vector<VAProfile> profiles(static_cast<size_t>(maxProfiles));
@@ -297,7 +297,7 @@ auto ProbeGpuCaps(std::string_view renderNode) noexcept -> std::optional<GpuCaps
     VAConfigID configId = VA_INVALID_ID;
     if (vaCreateConfig(vaDisplay, VAProfileNone, VAEntrypointVideoProc, nullptr, 0, &configId) != VA_STATUS_SUCCESS)
         [[unlikely]] {
-        esyslog("vaapivideo/caps: VAEntrypointVideoProc unavailable -- cannot initialize");
+        esyslog("vaapivideo/caps: VPP probe failed -- no VAEntrypointVideoProc");
         return std::nullopt;
     }
 
@@ -306,8 +306,7 @@ auto ProbeGpuCaps(std::string_view renderNode) noexcept -> std::optional<GpuCaps
     // video plane consumes it, with no fallback.
     if (!CanCreateSurfaceFourcc(vaDisplay, VA_RT_FORMAT_YUV420, VA_FOURCC_NV12)) [[unlikely]] {
         vaDestroyConfig(vaDisplay, configId);
-        esyslog("vaapivideo/caps: VPP probe failed -- driver does not allocate NV12 surfaces "
-                "(YUV420 class may still work via other FourCC, but the plugin needs NV12)");
+        esyslog("vaapivideo/caps: VPP probe failed -- the driver allocates no NV12 surfaces");
         return std::nullopt;
     }
     VASurfaceID surface = VA_INVALID_SURFACE;
@@ -581,6 +580,21 @@ constexpr std::array<std::pair<uint8_t, int>, 7> CEA_LPCM_RATE_BITS{{
 
 } // namespace
 
+auto AudioSinkCaps::SupportsPcm24(unsigned channels, unsigned rate) const noexcept -> bool {
+    if (!hasEld || channels == 0 || channels > 8) {
+        return false;
+    }
+    for (const auto &[bit, hz] : CEA_LPCM_RATE_BITS) {
+        if (rate == static_cast<unsigned>(hz)) {
+            return std::ranges::any_of(pcmProfiles, [channels, bit](const PcmProfile &profile) {
+                return channels <= profile.maxChannels && (profile.rateMask & bit) != 0 &&
+                       (profile.depthMask & 0x04U) != 0;
+            });
+        }
+    }
+    return false;
+}
+
 auto ParseEldSinkCaps(std::span<const uint8_t> eld) noexcept -> std::optional<AudioSinkCaps> {
     if (eld.size() < ELD_HEADER_BYTES) {
         return std::nullopt;
@@ -628,6 +642,8 @@ auto ParseEldSinkCaps(std::span<const uint8_t> eld) noexcept -> std::optional<Au
             case CEA_LPCM: {
                 // Stays within 2..8 without a clamp: the field starts at 2, and channels is at most 8.
                 caps.pcmMaxChannels = static_cast<uint8_t>(std::max<unsigned>(caps.pcmMaxChannels, channels));
+                caps.pcmProfiles.push_back({channels, static_cast<uint8_t>(sadByte1 & 0x7FU),
+                                            static_cast<uint8_t>(eld[sadAt + 2] & 0x07U)});
                 for (const auto &[bit, hz] : CEA_LPCM_RATE_BITS) {
                     if ((sadByte1 & bit) != 0) {
                         caps.pcmRates.push_back(hz);

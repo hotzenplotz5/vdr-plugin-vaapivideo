@@ -16,6 +16,7 @@
  */
 
 #include "src/common.h"
+#include "src/lpcm-output-service.h"
 #include "src/config.h"
 #include "src/device.h"
 #include "src/hyperion.h"
@@ -307,7 +308,8 @@ class cMenuSetupVaapi : public cMenuSetupPage {
         const PassthroughMode previousPassthrough = vaapiConfig.passthroughMode.exchange(
             static_cast<PassthroughMode>(editPassthroughMode), std::memory_order_relaxed);
         vaapiConfig.pcmChannelMode.store(static_cast<PcmChannelMode>(editPcmChannelMode), std::memory_order_relaxed);
-        vaapiConfig.hdrMode.store(static_cast<HdrMode>(editHdrMode), std::memory_order_relaxed);
+        const HdrMode previousHdrMode =
+            vaapiConfig.hdrMode.exchange(static_cast<HdrMode>(editHdrMode), std::memory_order_relaxed);
         vaapiConfig.clearOnChannelSwitch.store(editClearOnChannelSwitch != 0, std::memory_order_relaxed);
         vaapiConfig.quickAction.store(static_cast<QuickAction>(editQuickAction), std::memory_order_relaxed);
         vaapiConfig.deinterlaceMode.store(static_cast<DeinterlaceMode>(editDeinterlaceMode), std::memory_order_relaxed);
@@ -386,6 +388,12 @@ class cMenuSetupVaapi : public cMenuSetupPage {
                 device->ReevaluateDisplayMode();
             }
         }
+        // A held picture follows a new HDR setting at once: nothing else repaints it before the next picture.
+        if (static_cast<int>(previousHdrMode) != editHdrMode) {
+            if (auto *device = dynamic_cast<cVaapiDevice *>(cDevice::PrimaryDevice()); device != nullptr) {
+                device->RepaintHeldStill();
+            }
+        }
         // Recheck passthrough now: audio otherwise re-reads the mode only at the next codec change. A previous
         // non-off mode is what the quick toggle restores.
         if (static_cast<int>(previousPassthrough) != editPassthroughMode) {
@@ -394,7 +402,7 @@ class cMenuSetupVaapi : public cMenuSetupPage {
             }
         }
         // A menu change bypasses SetupParse() and would otherwise leave no trace in the log.
-        isyslog("vaapivideo/config: %s", vaapiConfig.BuildSummary().c_str());
+        isyslog("vaapivideo: setup changed -- %s", vaapiConfig.BuildSummary().c_str());
     }
 
   private:
@@ -606,7 +614,7 @@ auto RequestHyperionTest() -> void {
     // CallPlugin fails only while another plugin call is pending; then drop the flag, or the next menu open would
     // show the test.
     if (!cRemote::CallPlugin(PLUGIN_NAME)) [[unlikely]] {
-        esyslog("vaapivideo: CallPlugin busy -- cannot open the test pattern");
+        esyslog("vaapivideo: cannot open the test pattern -- CallPlugin busy");
         PendingHyperionTest() = false;
     }
 }
@@ -892,6 +900,7 @@ class cVaapiVideoPlugin : public cPlugin {
     [[nodiscard]] auto CommandLineHelp() -> const char * override;
     [[nodiscard]] auto Description() -> const char * override { return tr(PLUGIN_DESCRIPTION); }
     auto Housekeeping() -> void override;
+    auto MainThreadHook() -> void override;
     [[nodiscard]] auto Initialize() -> bool override;
     [[nodiscard]] auto MainMenuAction() -> cOsdObject * override;
     [[nodiscard]] auto MainMenuEntry() -> const char * override;
@@ -964,6 +973,12 @@ auto cVaapiVideoPlugin::Housekeeping() -> void {
     FlushPendingBookmarkSave(); // flush bookmarks staged off-thread (SVDRP teardown); else a no-op
 }
 
+auto cVaapiVideoPlugin::MainThreadHook() -> void {
+    if (vaapiDevice) {
+        vaapiDevice->UpdateZapCacheAvailability();
+    }
+}
+
 auto cVaapiVideoPlugin::Initialize() -> bool {
     // PPS/SPS parse errors during initial stream acquisition flood the log; only fatal FFmpeg errors are relevant.
     av_log_set_level(AV_LOG_FATAL);
@@ -977,26 +992,21 @@ auto cVaapiVideoPlugin::Initialize() -> bool {
         return false;
     }
 
-    isyslog("vaapivideo: using audio device: %s", *audioDevice);
+    dsyslog("vaapivideo: audio device '%s'", *audioDevice);
 
-    dsyslog("vaapivideo: creating cVaapiDevice (DRM=%s, audio=%s, detached=%d)", *resolvedDrm, *audioDevice,
+    dsyslog("vaapivideo: creating the device (DRM '%s', audio '%s', detached=%d)", *resolvedDrm, *audioDevice,
             startDetached ? 1 : 0);
     vaapiDevice = new cVaapiDevice(); // ownership immediately transferred to VDR's device registry
 
     if (!vaapiDevice->Initialize(*resolvedDrm, *audioDevice,
                                  isempty(*connectorName) ? std::string_view{} : std::string_view{*connectorName},
                                  startDetached)) {
-        esyslog("vaapivideo: ========================================");
-        esyslog("vaapivideo: device initialization FAILED");
-        esyslog("vaapivideo: plugin will not be available");
-        esyslog("vaapivideo: VDR will continue with DVB devices only");
-        esyslog("vaapivideo: see error messages above for details");
-        esyslog("vaapivideo: ========================================");
+        esyslog("vaapivideo: device initialization failed -- VDR exits, see the errors above");
         vaapiDevice = nullptr; // VDR still destroys the instance; just relinquish the pointer
         return false;
     }
 
-    isyslog("vaapivideo: initialized, version %s", PLUGIN_VERSION);
+    dsyslog("vaapivideo: initialized, version %s", PLUGIN_VERSION);
     return true;
 }
 
@@ -1089,8 +1099,6 @@ auto cVaapiVideoPlugin::ProcessArgs(int argc, char **argv) -> bool {
                     esyslog("vaapivideo: failed to parse resolution '%s'", optarg);
                     return false;
                 }
-                dsyslog("vaapivideo: resolution set to %ux%u@%u", vaapiConfig.display.GetWidth(),
-                        vaapiConfig.display.GetHeight(), vaapiConfig.display.GetRefreshRate());
                 break;
             case 'm':
                 if (optarg == nullptr || *optarg == '\0') {
@@ -1098,7 +1106,7 @@ auto cVaapiVideoPlugin::ProcessArgs(int argc, char **argv) -> bool {
                     return false;
                 }
                 mediaDir = optarg;
-                dsyslog("vaapivideo: mediaplayer initial directory '%s'", *mediaDir);
+                dsyslog("vaapivideo: mediaplayer start directory '%s'", *mediaDir);
                 break;
             case 'D':
                 startDetached = true;
@@ -1106,10 +1114,10 @@ auto cVaapiVideoPlugin::ProcessArgs(int argc, char **argv) -> bool {
                 break;
             case 't':
                 vaapiConfig.trace.store(true, std::memory_order_relaxed);
-                isyslog("vaapivideo: tracing enabled (the trace lines need VDR log level 3)");
+                isyslog("vaapivideo: tracing on (the trace lines need VDR log level 3)");
                 break;
             default:
-                esyslog("vaapivideo: unrecognized command-line option (see stderr)");
+                esyslog("vaapivideo: unrecognized command-line option -- see stderr");
                 return false;
         }
     }
@@ -1123,6 +1131,40 @@ auto cVaapiVideoPlugin::ProcessArgs(int argc, char **argv) -> bool {
 auto cVaapiVideoPlugin::Service(const char *serviceId, void *data) -> bool {
     if (serviceId == nullptr) {
         return false;
+    }
+
+    if (std::strcmp(serviceId, VDR_LPCM24_SERVICE) == 0) {
+        if (data != nullptr) {
+            auto &request = *static_cast<VdrLpcm24_v1_0 *>(data);
+            if (request.size == sizeof(request)) {
+                request.accepted = vaapiDevice != nullptr &&
+                                   request.device == vaapiDevice &&
+                                   vaapiDevice->IsPrimaryDevice() &&
+                                   vaapiDevice->IsHardwareReady();
+            }
+        }
+        return true;
+    }
+
+    if (std::strcmp(serviceId, "VaapiVideo-Still-v1.0") == 0) {
+        if (data != nullptr) {
+            auto &request = *static_cast<VaapiStillRequest_v1_0 *>(data);
+            if (request.size == sizeof(request)) {
+                request.accepted = false;
+                if (vaapiDevice) {
+                    vaapiDevice->ExternalStill(request);
+                }
+            }
+        }
+        return true;
+    }
+
+    // Optional read-only main-thread preview contract. No playback mutation.
+    if (std::strcmp(serviceId, "VaapiVideo-FrameState-v1.0") == 0) {
+        if (data != nullptr) {
+            *static_cast<uint64_t *>(data) = vaapiDevice ? vaapiDevice->GetFrameState() : 0;
+        }
+        return true;
     }
 
     if (strcmp(serviceId, "VaapiVideo-Available-v1.0") == 0) {
@@ -1156,17 +1198,19 @@ auto cVaapiVideoPlugin::SetupParse(const char *Name, const char *Value) -> bool 
 }
 
 auto cVaapiVideoPlugin::Start() -> bool {
-    isyslog("vaapivideo: starting VAAPI Video Plugin v%s", PLUGIN_VERSION);
+    dsyslog("vaapivideo: starting, version %s", PLUGIN_VERSION);
 
     if (!vaapiDevice) [[unlikely]] {
-        esyslog("vaapivideo: device not created -- cannot start");
+        esyslog("vaapivideo: cannot start -- device not created");
         return false;
     }
+
+    vaapiDevice->InitZapCache();
 
     // Detached: MarkStartupComplete() arms the MakePrimaryDevice() gate, so a later primary switch attaches; the
     // setup.conf-driven promotion that already ran does not.
     if (!vaapiDevice->IsHardwareReady()) {
-        isyslog("vaapivideo: started detached -- hardware init deferred until attach");
+        isyslog("vaapivideo: started detached -- hardware opened on attach");
         vaapiDevice->MarkStartupComplete();
         return true;
     }
@@ -1175,21 +1219,21 @@ auto cVaapiVideoPlugin::Start() -> bool {
     if (!vaapiDevice->IsPrimaryDevice()) {
         const int primaryIndex = vaapiDevice->DeviceNumber() + 1;
         if (cDevice::SetPrimaryDevice(primaryIndex)) {
-            isyslog("vaapivideo: set as primary device %d", primaryIndex);
+            dsyslog("vaapivideo: made primary device %d", primaryIndex);
         } else {
             // SetPrimaryDevice() goes through the global index table; SetPrimary() is the direct fallback when
             // that lookup fails (such as a device registered late).
-            esyslog("vaapivideo: SetPrimaryDevice(%d) failed, falling back to SetPrimary", primaryIndex);
+            dsyslog("vaapivideo: SetPrimaryDevice(%d) failed -- falling back to SetPrimary()", primaryIndex);
             vaapiDevice->SetPrimary(true);
         }
     }
 
     if (!vaapiDevice->IsPrimaryDevice()) {
-        esyslog("vaapivideo: could not establish as primary device -- aborting");
+        esyslog("vaapivideo: cannot become the primary device -- aborting");
         vaapiDevice = nullptr;
         return false;
     }
-    isyslog("vaapivideo: primary device confirmed -- startup complete");
+    isyslog("vaapivideo: started as primary device");
     vaapiDevice->MarkStartupComplete();
     return true;
 }
@@ -1208,7 +1252,7 @@ auto cVaapiVideoPlugin::Stop() -> void {
         vaapiDevice = nullptr;
     }
 
-    isyslog("vaapivideo: plugin stopped");
+    isyslog("vaapivideo: stopped");
 }
 
 auto cVaapiVideoPlugin::SVDRPCommand(const char *command, const char *option, int &replyCode) -> cString {
@@ -1249,7 +1293,7 @@ auto cVaapiVideoPlugin::SVDRPCommand(const char *command, const char *option, in
         // A non-primary vaapivideo holds the hardware but does not render. SetPrimaryDevice() is synchronous,
         // so the IsPrimaryDevice() gate below sees the new state.
         if (!vaapiDevice->IsPrimaryDevice()) {
-            isyslog("vaapivideo: ATTA promoting device %d to primary", vaapiDevice->DeviceNumber() + 1);
+            isyslog("vaapivideo: ATTA -- making device %d primary", vaapiDevice->DeviceNumber() + 1);
             cDevice::SetPrimaryDevice(vaapiDevice->DeviceNumber() + 1);
         }
         if (vaapiDevice->IsPrimaryDevice()) {
@@ -1393,7 +1437,7 @@ auto cVaapiVideoPlugin::SVDRPCommand(const char *command, const char *option, in
         switch (StartPlayback(PlaylistEntry{.title = std::string{option}, .uri = std::string{option}})) {
             case StartPlaybackResult::Started:
                 replyCode = 900;
-                return cString::sprintf("Playing %s", option);
+                return cString::sprintf("Playback requested: %s", option); // the entry opens later, on the demux thread
             case StartPlaybackResult::EmptyPlaylist:
                 replyCode = 550;
                 return cString::sprintf("Empty or unreadable playlist: %s", option);
@@ -1471,36 +1515,32 @@ auto cVaapiVideoPlugin::SVDRPHelpPages() -> const char ** {
 
 auto cVaapiVideoPlugin::ResolveDrmDevice() const -> cString {
     if (!isempty(*drmPath)) {
-        isyslog("vaapivideo: using specified DRM device: %s", *drmPath);
+        dsyslog("vaapivideo: DRM device '%s' (from -d)", *drmPath);
         return drmPath;
     }
 
     // card0 covers nearly every single-GPU setup; enumerate only when it is absent or inaccessible.
     if (access("/dev/dri/card0", R_OK | W_OK) == 0) {
-        isyslog("vaapivideo: auto-detected /dev/dri/card0 (primary GPU)");
+        dsyslog("vaapivideo: DRM device '/dev/dri/card0' (default)");
         return "/dev/dri/card0";
     }
 
-    dsyslog("vaapivideo: /dev/dri/card0 not accessible, enumerating all DRM "
-            "devices...");
+    dsyslog("vaapivideo: /dev/dri/card0 not accessible -- enumerating DRM devices");
     DrmDevices drmEnum;
     if (!drmEnum.Enumerate()) {
-        esyslog("vaapivideo: could not enumerate DRM devices");
-        esyslog("vaapivideo: specify device explicitly: vdr -P 'vaapivideo -d "
-                "/dev/dri/cardX'");
+        esyslog("vaapivideo: cannot enumerate DRM devices -- pass one with -d /dev/dri/cardN");
         return {};
     }
 
     for (const auto &dev : drmEnum) {
         if (dev && (dev->available_nodes & (1 << DRM_NODE_PRIMARY))) {
             const char *primaryNode = dev->nodes[DRM_NODE_PRIMARY];
-            dsyslog("vaapivideo: found DRM primary node: %s", primaryNode);
+            dsyslog("vaapivideo: DRM device '%s' (enumerated)", primaryNode);
             return primaryNode;
         }
     }
 
-    esyslog("vaapivideo: no DRM device with a primary node found");
-    esyslog("vaapivideo: run 'ls -l /dev/dri/' to inspect available devices");
+    esyslog("vaapivideo: no DRM device with a primary node -- check 'ls -l /dev/dri/'");
     return {};
 }
 
