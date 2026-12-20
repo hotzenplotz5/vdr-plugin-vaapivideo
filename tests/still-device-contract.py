@@ -7,9 +7,17 @@ import subprocess
 
 root = Path(__file__).resolve().parents[1]
 src = (root / "src/device.cpp").read_text()
-start = src.index("auto cVaapiDevice::RetireExternalStillLocked()")
-end = src.index("auto cVaapiDevice::RepaintHeldStill()", start)
-methods = src[start:end]
+def method(signature):
+    start = src.index(signature)
+    end = src.index("\n}", start) + 2
+    return src[start:end]
+methods = "\n".join(method(signature) for signature in (
+    "auto cVaapiDevice::RetireExternalStillLocked()",
+    "auto cVaapiDevice::SetExternalStillMode(",
+    "auto cVaapiDevice::ExternalStill(",
+    "auto cVaapiDevice::ClearStill()",
+    "auto cVaapiDevice::PresentStill(",
+))
 for anchor in (
     "SetExternalStillMode(false);",
     "SetExternalStillMode(PlayMode == pmVideoOnly);",

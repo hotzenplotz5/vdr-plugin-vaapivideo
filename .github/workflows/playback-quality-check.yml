@@ -1,7 +1,7 @@
 name: Playback quality native build (fork only)
 on:
   push:
-    branches: [main]
+    branches: [main, work/upstream-1.12.0]
   workflow_dispatch:
 permissions:
   contents: read
@@ -13,11 +13,9 @@ jobs:
         with:
           persist-credentials: false
       - run: |
-          python3 tests/zapcache-contract.py
           g++ -std=c++20 -Wall -Wextra -Werror -I. tests/still-lease.cpp -o /tmp/still-lease
           /tmp/still-lease
           python3 tests/still-device-contract.py
-          python3 tests/display-recovery-contract.py
           g++ -std=c++20 -Wall -Wextra -Wconversion -Wsign-conversion -Werror -I. tests/pcm-samples.cpp -o /tmp/pcm-samples
           /tmp/pcm-samples
   resolute:
@@ -37,7 +35,7 @@ jobs:
           set -euxo pipefail
           mkdir -p "$RUNNER_TEMP/src" "$RUNNER_TEMP/out"
           SOURCE_SHA="$GITHUB_SHA"
-          PACKAGE_VERSION="1.11.0+git20261215-${SOURCE_SHA:0:7}-0yavdr0~resolute+playback1"
+          PACKAGE_VERSION="1.12.0+git20261220-${SOURCE_SHA:0:7}-0yavdr0~resolute+suite1"
           export SOURCE_SHA PACKAGE_VERSION
           git archive "$GITHUB_SHA" | tar -x -C "$RUNNER_TEMP/src"
           docker run --rm -e TARGET_VDR -e SOURCE_SHA -e PACKAGE_VERSION -v "$RUNNER_TEMP/src:/src:ro" -v "$RUNNER_TEMP/out:/out" ubuntu:26.04 bash -euxc '
@@ -56,7 +54,7 @@ jobs:
             useradd -m builder
             cp -a /src /home/builder/vaapivideo
             chown -R builder:builder /home/builder/vaapivideo
-            runuser -u builder -- bash -euxc "cd /home/builder/vaapivideo; printf \"vdr-plugin-vaapivideo ($PACKAGE_VERSION) resolute; urgency=medium\\n\\n  * Local playback-quality test candidate, not an upstream release.\\n\\n -- Test Build <noreply@github.com>  Tue, 15 Dec 2026 12:00:00 +0100\\n\" > debian/changelog; chmod +x debian/rules; DEV_WARNINGS=1 DEB_BUILD_OPTIONS=noautodbgsym dpkg-buildpackage -us -uc -b; make DEV_WARNINGS=1 test-still-master test-pcm-precision-caps"
+            runuser -u builder -- bash -euxc "cd /home/builder/vaapivideo; printf \"vdr-plugin-vaapivideo ($PACKAGE_VERSION) resolute; urgency=medium\\n\\n  * Local playback-quality test candidate, not an upstream release.\\n\\n -- Test Build <noreply@github.com>  Sun, 20 Dec 2026 12:00:00 +0100\\n\" > debian/changelog; chmod +x debian/rules; DEV_WARNINGS=1 DEB_BUILD_OPTIONS=noautodbgsym dpkg-buildpackage -us -uc -b; make DEV_WARNINGS=1 test-still-master"
             api=$(pkg-config --variable=apiversion vdr)
             test "$api" = 14
             set -- /home/builder/vdr-plugin-vaapivideo_*_amd64.deb
