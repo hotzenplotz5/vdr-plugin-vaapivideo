@@ -63,15 +63,15 @@ namespace {
 /// libva requires.
 class ProbeVaDisplay {
   public:
-    /// Takes over @p display and its render node @p fd.
-    ProbeVaDisplay(VADisplay display, int fd) noexcept : display_{display}, fd_{fd} {}
+    /// Takes over @p vaDisplay and its render node @p renderFd.
+    ProbeVaDisplay(VADisplay vaDisplay, int renderFd) noexcept : display{vaDisplay}, fd{renderFd} {}
     /// vaTerminate() first: the display still uses the fd.
     ~ProbeVaDisplay() noexcept {
-        if (display_) {
-            vaTerminate(display_);
+        if (display) {
+            vaTerminate(display);
         }
-        if (fd_ >= 0) {
-            close(fd_);
+        if (fd >= 0) {
+            close(fd);
         }
     }
     ///@{
@@ -83,8 +83,8 @@ class ProbeVaDisplay {
     ///@}
 
   private:
-    VADisplay display_; ///< Terminated first
-    int fd_;            ///< Render node; closed after vaTerminate()
+    VADisplay display; ///< Terminated first
+    int fd;            ///< Render node; closed after vaTerminate()
 };
 
 /// True if the driver allocates a 64x64 surface with exactly @p fourcc. RT formats (YUV420,
@@ -143,7 +143,7 @@ auto ProbeGpuCaps(std::string_view renderNode) noexcept -> std::optional<GpuCaps
     const std::string renderPath{renderNode};
     const int renderFd = open(renderPath.c_str(), O_RDWR | O_CLOEXEC);
     if (renderFd < 0) [[unlikely]] {
-        esyslog("vaapivideo/caps: VPP probe failed -- cannot open render node: %s", std::strerror(errno));
+        esyslog("vaapivideo/caps: failed to open '%s': %s", renderPath.c_str(), std::strerror(errno));
         return std::nullopt;
     }
 
@@ -175,14 +175,14 @@ auto ProbeGpuCaps(std::string_view renderNode) noexcept -> std::optional<GpuCaps
 #endif
     VADisplay vaDisplay = vaGetDisplayDRM(renderFd);
     if (!vaDisplay) [[unlikely]] {
-        esyslog("vaapivideo/caps: VPP probe failed -- vaGetDisplayDRM error");
+        esyslog("vaapivideo/caps: vaGetDisplayDRM failed on '%s'", renderPath.c_str());
         return std::nullopt;
     }
 
     int vaMajor = 0;
     int vaMinor = 0;
-    if (vaInitialize(vaDisplay, &vaMajor, &vaMinor) != VA_STATUS_SUCCESS) [[unlikely]] {
-        esyslog("vaapivideo/caps: VPP probe failed -- vaInitialize error");
+    if (const VAStatus status = vaInitialize(vaDisplay, &vaMajor, &vaMinor); status != VA_STATUS_SUCCESS) [[unlikely]] {
+        esyslog("vaapivideo/caps: vaInitialize failed: %s", vaErrorStr(status));
         return std::nullopt;
     }
 #if defined(__GNUC__) && !defined(__clang__)
@@ -201,7 +201,7 @@ auto ProbeGpuCaps(std::string_view renderNode) noexcept -> std::optional<GpuCaps
     // neither bit implies the other. Only the codecs the plugin decodes are probed.
     const int maxProfiles = vaMaxNumProfiles(vaDisplay);
     if (maxProfiles <= 0) [[unlikely]] {
-        esyslog("vaapivideo/caps: VPP probe failed -- vaMaxNumProfiles error");
+        esyslog("vaapivideo/caps: vaMaxNumProfiles returned %d", maxProfiles);
         return std::nullopt;
     }
     std::vector<VAProfile> profiles(static_cast<size_t>(maxProfiles));
@@ -295,9 +295,9 @@ auto ProbeGpuCaps(std::string_view renderNode) noexcept -> std::optional<GpuCaps
     // vaQueryVideoProcFilters() needs a live context (config + surface + context): a minimal 64x64
     // one, destroyed explicitly before vaRaii runs.
     VAConfigID configId = VA_INVALID_ID;
-    if (vaCreateConfig(vaDisplay, VAProfileNone, VAEntrypointVideoProc, nullptr, 0, &configId) != VA_STATUS_SUCCESS)
-        [[unlikely]] {
-        esyslog("vaapivideo/caps: VPP probe failed -- no VAEntrypointVideoProc");
+    if (const VAStatus status = vaCreateConfig(vaDisplay, VAProfileNone, VAEntrypointVideoProc, nullptr, 0, &configId);
+        status != VA_STATUS_SUCCESS) [[unlikely]] {
+        esyslog("vaapivideo/caps: vaCreateConfig(VAEntrypointVideoProc) failed: %s", vaErrorStr(status));
         return std::nullopt;
     }
 
@@ -306,14 +306,14 @@ auto ProbeGpuCaps(std::string_view renderNode) noexcept -> std::optional<GpuCaps
     // video plane consumes it, with no fallback.
     if (!CanCreateSurfaceFourcc(vaDisplay, VA_RT_FORMAT_YUV420, VA_FOURCC_NV12)) [[unlikely]] {
         vaDestroyConfig(vaDisplay, configId);
-        esyslog("vaapivideo/caps: VPP probe failed -- the driver allocates no NV12 surfaces");
+        esyslog("vaapivideo/caps: cannot allocate an NV12 surface");
         return std::nullopt;
     }
     VASurfaceID surface = VA_INVALID_SURFACE;
-    if (vaCreateSurfaces(vaDisplay, VA_RT_FORMAT_YUV420, 64, 64, &surface, 1, nullptr, 0) != VA_STATUS_SUCCESS)
-        [[unlikely]] {
+    if (const VAStatus status = vaCreateSurfaces(vaDisplay, VA_RT_FORMAT_YUV420, 64, 64, &surface, 1, nullptr, 0);
+        status != VA_STATUS_SUCCESS) [[unlikely]] {
         vaDestroyConfig(vaDisplay, configId);
-        esyslog("vaapivideo/caps: VPP probe failed -- vaCreateSurfaces error");
+        esyslog("vaapivideo/caps: vaCreateSurfaces failed: %s", vaErrorStr(status));
         return std::nullopt;
     }
 
@@ -322,10 +322,11 @@ auto ProbeGpuCaps(std::string_view renderNode) noexcept -> std::optional<GpuCaps
     caps.vppP010 = CanCreateSurfaceFourcc(vaDisplay, VA_RT_FORMAT_YUV420_10, VA_FOURCC_P010);
 
     VAContextID contextId = VA_INVALID_ID;
-    if (vaCreateContext(vaDisplay, configId, 64, 64, 0, &surface, 1, &contextId) != VA_STATUS_SUCCESS) [[unlikely]] {
+    if (const VAStatus status = vaCreateContext(vaDisplay, configId, 64, 64, 0, &surface, 1, &contextId);
+        status != VA_STATUS_SUCCESS) [[unlikely]] {
         vaDestroySurfaces(vaDisplay, &surface, 1);
         vaDestroyConfig(vaDisplay, configId);
-        esyslog("vaapivideo/caps: VPP probe failed -- vaCreateContext error");
+        esyslog("vaapivideo/caps: vaCreateContext failed: %s", vaErrorStr(status));
         return std::nullopt;
     }
 
@@ -415,6 +416,15 @@ auto DisplayCaps::CanDriveHdrPlane() const noexcept -> bool {
            planeSupportsP010 && planeColorEncodingBt709 && planeColorEncodingBt2020;
 }
 
+auto DisplayCaps::SupportsDeepColor(uint32_t modeClockKhz) const noexcept -> bool {
+    if (!planeSupportsP010 || !planeColorEncodingBt709 || !hasMaxBpc || maxBpcSupported < 10 || !sinkDeepColor30) {
+        return false;
+    }
+    // 10 bpc RGB raises the TMDS clock by 10/8. 64-bit: a 4K mode's 594000 kHz times 10 still fits 32 bits, but
+    // the product of a bogus EDID clock may not.
+    return sinkMaxTmdsKhz == 0 || (static_cast<uint64_t>(modeClockKhz) * 10U) / 8U <= sinkMaxTmdsKhz;
+}
+
 auto DisplayCaps::SupportsHdrKind(StreamHdrKind kind) const noexcept -> bool {
     if (!CanDriveHdrPlane()) {
         return false;
@@ -443,11 +453,31 @@ constexpr size_t EDID_BLOCK_BYTES = 128;                 ///< Every EDID block i
 constexpr size_t EDID_CHECKSUM_OFFSET = 127;             ///< Byte 127 is the block checksum (not a data block)
 constexpr size_t EDID_EXTENSION_COUNT_OFFSET = 126;      ///< Byte 126 of base block: number of extension blocks
 
-/// Parse one 128-byte CTA-861 extension block (tag 0x02) for HDR EOTF and BT.2020 YCC. Per
-/// CTA-861-G sec.7.3 a DTD offset of 0 means "no DTDs"; data blocks then span [4, checksum).
-/// Malformed blocks are ignored. Results are OR'd into @p caps, so several extension blocks
-/// accumulate.
+// EDID 1.4 sec.3.6.1 Video Input Definition (base block byte 20), digital input (bit 7): bits 6..4 = color bit
+// depth, 1 = 6, 2 = 8, 3 = 10 ... 6 = 16 bpc; 0 undefined, 7 reserved. Only from revision 4 on.
+constexpr size_t EDID_REVISION_OFFSET = 19;  ///< Base block byte 19: EDID revision (4 for EDID 1.4)
+constexpr size_t EDID_INPUT_OFFSET = 20;     ///< Base block byte 20: video input definition
+constexpr uint8_t EDID_INPUT_DIGITAL = 0x80; ///< Video input definition: digital input
+constexpr uint8_t EDID_DEPTH_10_BPC = 3;     ///< Color bit depth code for 10 bpc
+constexpr uint8_t EDID_DEPTH_16_BPC = 6;     ///< Highest defined color bit depth code (16 bpc)
+
+// HDMI 1.4b sec.8.3.2 HDMI Vendor-Specific Data Block (tag 3, OUI 00-0C-03, little-endian in the block); payload
+// offsets count from the byte after the block header: [5] bit 4 = DC_30bit, [6] = Max_TMDS_Clock / 5 MHz.
+// HDMI 2.1 sec.10.3.2 HF-VSDB (tag 3, OUI C4-5D-D8) and HF-SCDB (extended tag 0x79, two bytes after the tag
+// where the HF-VSDB has its OUI): [4] = Max_TMDS_Character_Rate / 5 MHz, 0 = no rate above 340 MHz.
+constexpr std::array<uint8_t, 3> CEA_OUI_HDMI{0x03, 0x0C, 0x00};       ///< HDMI Licensing OUI, block byte order
+constexpr std::array<uint8_t, 3> CEA_OUI_HDMI_FORUM{0xD8, 0x5D, 0xC4}; ///< HDMI Forum OUI, block byte order
+constexpr uint8_t CEA_EXT_TAG_HF_SCDB = 0x79;                          ///< HDMI Forum Sink Capability Data Block
+constexpr uint8_t CEA_HDMI_DC_30BIT = 1U << 4;                         ///< HDMI VSDB byte 6: 10 bpc deep color
+constexpr uint32_t CEA_TMDS_STEP_KHZ = 5000;                           ///< Unit of every Max_TMDS field
+
+/// Parse one 128-byte CTA-861 extension block (tag 0x02) for HDR EOTF, BT.2020 YCC, deep color and the TMDS
+/// limit. Per CTA-861-G sec.7.3 a DTD offset of 0 means "no DTDs"; data blocks then span [4, checksum).
+/// Malformed blocks are ignored. Results are OR'd into @p caps, so several extension blocks accumulate.
 auto ParseCtaExtension(std::span<const uint8_t> ext, DisplayCaps &caps) noexcept -> void {
+    const auto raiseTmds = [&caps](uint8_t field) noexcept -> void {
+        caps.sinkMaxTmdsKhz = std::max(caps.sinkMaxTmdsKhz, field * CEA_TMDS_STEP_KHZ);
+    };
     if (ext.size() < 4 || ext[0] != 0x02) {
         return;
     }
@@ -475,6 +505,21 @@ auto ParseCtaExtension(std::span<const uint8_t> ext, DisplayCaps &caps) noexcept
             } else if (extTag == 0x05 && payload.size() >= 2) {
                 // Colorimetry Data Block (sec.7.5.6): payload[1] = colorimetry bitmap.
                 caps.sinkBt2020Ycc = caps.sinkBt2020Ycc || (payload[1] & EDID_COLORIMETRY_BT2020_YCC) != 0;
+            } else if (extTag == CEA_EXT_TAG_HF_SCDB && payload.size() >= 5) {
+                raiseTmds(payload[4]);
+            }
+        } else if (blockTag == 3 && payload.size() >= 3) {
+            const auto oui = payload.first<3>();
+            if (std::ranges::equal(oui, CEA_OUI_HDMI)) {
+                caps.sinkHdmi = true;
+                if (payload.size() >= 6) {
+                    caps.sinkDeepColor30 = caps.sinkDeepColor30 || (payload[5] & CEA_HDMI_DC_30BIT) != 0;
+                }
+                if (payload.size() >= 7) {
+                    raiseTmds(payload[6]);
+                }
+            } else if (std::ranges::equal(oui, CEA_OUI_HDMI_FORUM) && payload.size() >= 5) {
+                raiseTmds(payload[4]);
             }
         }
         offset += 1 + payloadLen;
@@ -483,7 +528,7 @@ auto ParseCtaExtension(std::span<const uint8_t> ext, DisplayCaps &caps) noexcept
 
 } // namespace
 
-auto ParseEdidHdrCaps(std::span<const uint8_t> edid, DisplayCaps &caps) noexcept -> void {
+auto ParseEdidSinkCaps(std::span<const uint8_t> edid, DisplayCaps &caps) noexcept -> void {
     if (edid.size() < EDID_BLOCK_BYTES) {
         return;
     }
@@ -495,6 +540,12 @@ auto ParseEdidHdrCaps(std::span<const uint8_t> edid, DisplayCaps &caps) noexcept
             break;
         }
         ParseCtaExtension(edid.subspan(extOffset, EDID_BLOCK_BYTES), caps);
+    }
+    // An HDMI sink states deep color in its VSDB alone (the kernel reads it there too); the EDID 1.4 depth is
+    // the DisplayPort sink's statement.
+    if (!caps.sinkHdmi && edid[EDID_REVISION_OFFSET] >= 4 && (edid[EDID_INPUT_OFFSET] & EDID_INPUT_DIGITAL) != 0) {
+        const auto depth = static_cast<uint8_t>((edid[EDID_INPUT_OFFSET] >> 4U) & 0x07U);
+        caps.sinkDeepColor30 = depth >= EDID_DEPTH_10_BPC && depth <= EDID_DEPTH_16_BPC;
     }
 }
 
@@ -577,23 +628,10 @@ constexpr std::array<std::pair<uint8_t, int>, 7> CEA_LPCM_RATE_BITS{{
     {0x20, 176400},
     {0x40, 192000},
 }};
+constexpr uint8_t CEA_LPCM_SIZE_MASK = 0x07; ///< CEA-861 LPCM SAD byte 2: bit0 16, bit1 20, bit2 24 bits
+constexpr uint8_t CEA_LPCM_SIZE_WIDE = 0x06; ///< The 20- and 24-bit sizes
 
 } // namespace
-
-auto AudioSinkCaps::SupportsPcm24(unsigned channels, unsigned rate) const noexcept -> bool {
-    if (!hasEld || channels == 0 || channels > 8) {
-        return false;
-    }
-    for (const auto &[bit, hz] : CEA_LPCM_RATE_BITS) {
-        if (rate == static_cast<unsigned>(hz)) {
-            return std::ranges::any_of(pcmProfiles, [channels, bit](const PcmProfile &profile) {
-                return channels <= profile.maxChannels && (profile.rateMask & bit) != 0 &&
-                       (profile.depthMask & 0x04U) != 0;
-            });
-        }
-    }
-    return false;
-}
 
 auto ParseEldSinkCaps(std::span<const uint8_t> eld) noexcept -> std::optional<AudioSinkCaps> {
     if (eld.size() < ELD_HEADER_BYTES) {
@@ -642,12 +680,15 @@ auto ParseEldSinkCaps(std::span<const uint8_t> eld) noexcept -> std::optional<Au
             case CEA_LPCM: {
                 // Stays within 2..8 without a clamp: the field starts at 2, and channels is at most 8.
                 caps.pcmMaxChannels = static_cast<uint8_t>(std::max<unsigned>(caps.pcmMaxChannels, channels));
-                caps.pcmProfiles.push_back({channels, static_cast<uint8_t>(sadByte1 & 0x7FU),
-                                            static_cast<uint8_t>(eld[sadAt + 2] & 0x07U)});
                 for (const auto &[bit, hz] : CEA_LPCM_RATE_BITS) {
                     if ((sadByte1 & bit) != 0) {
                         caps.pcmRates.push_back(hz);
                     }
+                }
+                const auto sizes = static_cast<uint8_t>(eld[sadAt + 2] & CEA_LPCM_SIZE_MASK);
+                caps.pcmSampleSizes |= sizes;
+                if ((sizes & CEA_LPCM_SIZE_WIDE) != 0) {
+                    caps.pcmWideChannels = static_cast<uint8_t>(std::max<unsigned>(caps.pcmWideChannels, channels));
                 }
                 break;
             }

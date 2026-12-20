@@ -35,7 +35,7 @@ the plugin refuses to start without it.
 | Linux kernel | 5.15+   | DRM atomic modeset, universal planes, COLOR_ENCODING / COLOR_RANGE, HDR_OUTPUT_METADATA |
 | VDR          | 2.6.6+  | `APIVERSNUM >= 20606`                                                                   |
 | FFmpeg       | 7.0+    | `libavcodec >= 61.3.100`, built with `--enable-vaapi`                                   |
-| libva        | 2.22+   | VA-API 1.22 (the version `pkg-config` reports); `VAProfileVVCMain10` is unconditionally referenced |
+| libva        | 2.22+   | VA-API 1.22 (`pkg-config` version) for `VAProfileVVCMain10`; VVC hardware is optional   |
 | C++ compiler | C++20   | GCC 13+ or Clang 16+ (`std::format`)                                                    |
 
 ### Supported VAAPI drivers
@@ -200,25 +200,32 @@ conversion.
 
 ### 5. Verify VAAPI
 
-Run `vainfo` to confirm the driver is loaded and VPP is available:
+Run `vainfo` as the VDR user, whose permissions the plugin gets; a failed start
+logs the render node it uses:
 
-    vainfo --display drm --device /dev/dri/renderD128
+    sudo -u vdr vainfo --display drm --device /dev/dri/renderD128
 
 Look for the VPP entry point in the output:
 
     VAProfileNone                   : VAEntrypointVideoProc
 
-If this line is missing, the plugin will not start — verify the driver
-(step 4) and the render-node permissions (step 3).
+If `vainfo` fails or this line is missing, the plugin will not start — verify
+the driver (step 4) and the render-node permissions (step 3).
 
 For deeper diagnostics, a standalone probe tool reports decode profiles (with
-the driver's maximum picture size), VPP filters, surface formats, a real
-64×64 P010 → NV12 conversion (allocating both surfaces does not prove the
-10-bit → 8-bit path), HDR tone mapping (including the HLG → HDR10 H2H path),
-variable refresh rate support (kernel `vrr_capable` / `VRR_ENABLED` plus the
-sink's advertised VRR ranges: HDMI 2.1 game-VRR, AMD FreeSync, and VESA range
-limits), the sink's EDID HDR capabilities, and per DRM plane its video/OSD
-formats and the CRTCs it can scan out on.
+the driver's maximum picture size), VPP filters, surface formats, real 64×64
+conversions between P010 and NV12 in both directions (allocating both surfaces
+does not prove the 10-bit → 8-bit or the 8-bit → 10-bit path), HDR tone mapping
+(including the HLG → HDR10 H2H path), variable refresh rate support (kernel
+`vrr_capable` / `VRR_ENABLED` plus the sink's advertised VRR ranges: HDMI 2.1
+game-VRR, AMD FreeSync, and VESA range limits), the sink's EDID HDR
+capabilities, and per DRM plane its video/OSD formats and the CRTCs it can scan
+out on.
+For the link, it shows the deep color depths and TMDS limits from the sink's
+EDID, and which modes get 10 bpc once `max bpc` asks for 10 (which HDR and
+10-bit output do). Above the TMDS limit the kernel falls back to 8 bpc on its
+own. Run as root on an Intel GPU, it also shows the depth and clock the link
+runs at now, read from the kernel's debugfs.
 It is built on demand:
 
     make probe
@@ -296,10 +303,12 @@ Defaults are in **bold**.
 | `Deinterlacing`                  | **auto** / hardware: motion adaptive / weave / bob / software: bwdif / w3fdif | Deinterlacer policy (see [Post-processing](#post-processing)) |
 | `Denoising`                      | **auto** / off / software: light / medium / hardware | Denoise policy                                                                   |
 | `Denoising strength`             | 1 … 64 (**4**)   | Strength of `hardware` denoising; listed only while it is selected                                   |
+| `Debanding`                      | **off** / on     | Dither away the steps of 8-bit gradients (see [Post-processing](#post-processing))                   |
 | `Scaling`                        | **auto (hardware, HQ)** / hardware: fast / software: lanczos (HQ) / bilinear (fast) | Scaler selection                                  |
 | `Sharpening`                     | **auto** / off / software: light / medium / hardware | Sharpen policy                                                                   |
 | `Sharpening strength`            | 1 … 64 (**20**)  | Strength of `hardware` sharpening; listed only while it is selected                                  |
 | `HDR passthrough`                | **auto** / on / off | HDR10 / HLG output policy (see [HDR](#hdr))                                                       |
+| `10-bit output`                  | **off** / auto   | 10-bit SDR output where the display carries it (see [Post-processing](#post-processing))             |
 | **Display mode** | | |
 | `Match refresh rate`             | **off** / on     | Track the source frame rate with the display refresh rate                                            |
 | `Match resolution`               | **off** / on     | Track the source coded size with the display resolution                                              |
@@ -367,20 +376,6 @@ DTS stream (it carries no profile) and an HD carrier the device refuses get
 the DTS core, which every DTS decoder plays. DTS Express and other streams
 without a core are decoded to PCM.
 
-Development precision diagnostics: the existing HDMI ELD parser now retains
-each LPCM SAD's channel count, rate and 16/20/24-bit mask together (logged
-as `sink LPCM SAD`). An advertised capability is not proof of ALSA or HDMI
-output precision. Decoded PCM now tries S32_LE on a fresh non-converting
-ALSA handle when the exact LPCM mode advertises 24 bits and the configured
-handle reports at least 24 significant bits. Refused/unknown modes retain
-S16_LE. IEC61937 passthrough remains strictly S16_LE. Physical HDMI
-acceptance is still pending. The optional read-only VDR-Lpcm24-v1.0 service
-reports DVD LPCM decode compatibility only for the ready primary device.
-Packed stereo S16 remainder packets are promoted to S32 before the existing
-resampler so alternating 16/24-bit packets retain the same filter history.
-The paired MP3 producer can use complete 24-bit groups; the physical sink
-may still fall back to S16.
-
 **`PCM channels`** — applies whenever audio is decoded to PCM (no passthrough,
 or a codec without IEC61937 framing such as AAC or MP2):
 
@@ -396,6 +391,15 @@ a broadcast switches layouts. Correct surround channel ordering requires a
 direct `hw:`/`plughw:` device (see
 [step 6](#6-configure-the-alsa-audio-device)).
 
+Decoded PCM goes out as 32-bit samples when the sink takes more than 16 bits:
+its ELD lists 20- or 24-bit LPCM for the output channel count, or a device
+without ELD (analog, USB) accepts 32-bit samples unconverted. 24-bit FLAC and
+WAV then reach the sink unrounded, and float decoders (AAC, AC-3) and the
+volume control keep their precision. Other sinks get 16-bit, as does an HDMI
+sink until its ELD is readable; an ELD read later applies at the next stream
+change. Passthrough is unaffected. The log names the format:
+`opened PCM @ 44100Hz 2ch S32_LE on 'hw:0,3'`.
+
 **Latency** — the two knobs are split because a receiver doing its own
 bitstream decode adds a different delay than the PCM path. Adjust them only if
 a residual offset remains after the sync controller has settled. See
@@ -403,9 +407,9 @@ a residual offset remains after the sync controller has settled. See
 
 ### Post-processing
 
-Deinterlace, denoise, scaling, and sharpen are four independent policies. They
-all default to **auto**: the GPU deinterlaces and scales on the zero-copy VAAPI
-VPP path, with no denoise and no sharpening. Each option's label says where it
+Deinterlace, denoise, debanding, scaling, and sharpen are independent
+policies. By default the GPU deinterlaces and scales on the zero-copy VAAPI VPP
+path, with no denoise, no debanding, and no sharpening. Each option's label says where it
 runs: `auto`, `off`, and `hardware` choices stay on the GPU; a `software:`
 choice moves the frame to system memory once, runs the software filters there,
 and uploads the result for the GPU to finish. Because there is only that one
@@ -427,6 +431,22 @@ a rebuild would lose the pictures the deinterlacer still holds.
   scenes then band, SD and HD alike. For sources noisy enough to be worth that,
   `hardware` runs the GPU denoiser at `Denoising strength`, and
   `software: light / medium` are `hqdn3d` presets.
+- **Debanding** — broadcast encoders leave visible steps in smooth 8-bit
+  gradients (skies, sunsets, dark fades); the steps are in the stream, not in
+  the GPU's processing. `on` smooths and dithers them with `gradfun` in
+  software, before the scaler, so the scaler interpolates the dither instead
+  of enlarging the steps. It helps on an 8-bit display too. It is a software
+  filter like the `software:` choices, with the same round trip; it runs on
+  8-bit SD and HD sources (an HD source upscaled to 4K included), not on UHD
+  sources, deeper sources, HDR, trick play, or stills.
+- **10-bit output** — `auto` makes the GPU output 10 bits (P010) for SDR and
+  allows the link 10 bpc where the video plane, the connector, and the sink
+  EDID support it in the current mode. It keeps the in-between levels that
+  scaling and debanding produce, which 8-bit output would round back onto the
+  source's steps; on its own it cannot remove the steps a source already has.
+  SDR stream changes keep the link depth. The bandwidth check assumes RGB over
+  HDMI TMDS, so HDMI 2.0 keeps 4K at 50/60 Hz at 8 bits. HDR passthrough is
+  independent of this setting.
 - **Sharpening** — `auto` and `off` leave the picture alone: a sharpener puts
   dark rims around text and edges and lifts compression noise, and at native
   resolution it only loses detail. For those who prefer a crisper look,
@@ -737,6 +757,14 @@ read, which run over a second ahead.
   frame instead of half a second later.
 
 
+## ZapCache plugin
+
+With the [zapcache plugin](https://github.com/rellla/vdr-plugin-zapcache)
+loaded, a live channel switch to a channel it tunes ahead starts with the
+packets it buffered since the last I-frame, so the picture does not wait for
+the next one. Nothing to configure; without the plugin nothing changes.
+
+
 ## HDR
 
 HDR10 and HLG streams are detected on the first decoded frame from the color
@@ -1008,33 +1036,28 @@ switch to, so do it by hand (`Ctrl+Alt+F<n>`) before the `ATTA`.
 is one of them.
 
 
-## Optional ZapCache integration
-
-When [zapcache](https://github.com/rellla/vdr-plugin-zapcache) is installed, VAAPIVideo uses its existing
-`ZapCache-v1.0` output service for live transfer channel switches. The cache supplies buffered TS packets before
-the first matching live packet; the packets go through VDR's normal TS/PES demux and the existing audio/video
-pipeline. The nominal audio start cushion (300 ms) is shared with the existing ALSA configuration, not changed.
-ZapCache retains ownership of tuner selection, packet matching, buffering and retry policy. There are no new
-build dependencies, settings or VDR-core changes. Without the service, or outside normal live transfer,
-`PlayTs()` delegates to VDR as before. Detached output reports that the cache is unavailable.
-
-The unmodified MIT-licensed `src/zapcache_service.h` is from ZapCache 0.4.0,
-[upstream d0cc5c4](https://github.com/rellla/vdr-plugin-zapcache/blob/d0cc5c49cb0e8da105b639601e062788ca3f54c7/zapcache_service.h).
-The service usage follows the existing drmdevice integration. For comparing switch latency, use the existing
-VAAPIVideo `--trace` milestones and ZapCache `STAT`; this change does not add separate A/V-sync or frame-correction statistics.
-
 ## Inter-plugin service API
 
 Other plugins can query device state via VDR's `cPlugin::Service()` interface:
 
-| Service ID                   | Data type   | Description                                  |
-|------------------------------|-------------|----------------------------------------------|
-| `VaapiVideo-Available-v1.0`  | `bool *`    | `true` if a hardware decoder is ready        |
-| `VaapiVideo-IsReady-v1.0`    | `bool *`    | `true` if the device is fully initialized    |
-| `VaapiVideo-DeviceType-v1.0` | `cString *` | Human-readable device type string            |
+| Service ID                     | Data type    | Description                                     |
+|--------------------------------|--------------|-------------------------------------------------|
+| `VaapiVideo-Available-v1.0`    | `bool *`     | `true` if a hardware decoder is ready           |
+| `VaapiVideo-IsReady-v1.0`      | `bool *`     | `true` if the device is fully initialized       |
+| `VaapiVideo-DeviceType-v1.0`   | `cString *`  | Human-readable device type string               |
+| `VaapiVideo-FirstPicture-v1.0` | `uint64_t *` | Whether the current stream's picture is showing |
 
 Passing `data == nullptr` acts as a capability probe — `Service()` returns
 `true` for any known ID without writing to the buffer.
+
+`VaapiVideo-FirstPicture-v1.0` lets a skin cover the video during a channel
+switch until the new picture is there, as the previous channel's last picture
+stays on screen until then. Bits 63..1 count stream boundaries (switch, seek,
+trick speed, replay track change); bit 0 is set once the current stream's first
+decoded video picture is committed, on screen at the next vblank. Painted
+screens (black, radio, encrypted notice, mediaplayer pictures) do not count.
+Read the value before the switch and uncover once bit 0 is set and bits 63..1
+differ; `0` means no picture will come (detached, or not the primary device).
 
 
 ## Troubleshooting
@@ -1219,18 +1242,19 @@ full rules are in `.github/copilot-instructions.md`.
 [AGPL-3.0-or-later](LICENSE) — Copyright © 2026 Dirk Nehring.
 Modified distributions must publish their source under the same terms.
 
-### Optional native preview frame-state service
 
-`VaapiVideo-FrameState-v1.0` takes a `uint64_t *` (or null for discovery).
-Call only on the VDR main thread. Zero means no ready primary VAAPIVideo
-hardware. Otherwise the high 63 bits identify the current display stream
-generation; the low bit becomes one after a successful non-synthetic
-fresh video-plane commit in that generation. The generation changes at
-BeginStreamSwitch under the existing import lock. Re-presenting the previous
-buffer, OSD-only commits and synthetic black/splash frames do not set it.
-Compare generations only across a switch in the same display lifetime;
-the value is not a channel ID, a persistent identifier, a page-flip
-timestamp or evidence of continuous motion/audio lock. Consumers can leave
-an opaque preview placeholder up until the new generation is ready.
-No change to the actual decode, buffering, audio, fullscreen or scanout
-policy. The service is optional; no other plugin is required.
+### VDR-Suite fork compatibility (1.12.0)
+
+This fork uses upstream ZapCache, console recovery, first-picture tracking and
+wide PCM negotiation. It retains these optional services for existing consumers:
+
+- `VaapiVideo-FrameState-v1.0`: compatibility alias for the upstream
+  `VaapiVideo-FirstPicture-v1.0` service (same uint64_t result).
+- `VDR-Lpcm24-v1.0`: reports DVD LPCM decoder support for the ready primary
+  device, not physical sink precision. Mixed-width stereo DVD LPCM uses a
+  consistent S32 resampler input to retain its filter history.
+- `VaapiVideo-Still-v1.0`: generation-bound external HDR RGB48 still
+  presentation for Image-Nex, with SDR fallback through the existing display
+  pipeline. See `src/still-service.h`.
+
+Physical HDMI and live-TV acceptance remain separate from the offline tests.

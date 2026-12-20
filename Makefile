@@ -226,15 +226,6 @@ test-still-master:
 	  $(LDFLAGS) -Wl,--gc-sections -o "$$tmp/still-master" $(LDLIBS); \
 	"$$tmp/still-master"
 
-# CPU-only test of real ELD capability parsing, no ALSA or DRM device.
-.PHONY: test-pcm-precision-caps
-test-pcm-precision-caps:
-	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
-	$(CXX) $(CXXFLAGS) -UNDEBUG -fno-lto -ffunction-sections -fdata-sections \
-	  tests/pcm-precision-caps.cpp src/caps.cpp \
-	  $(LDFLAGS) -Wl,--gc-sections -o "$$tmp/pcm-precision-caps" $(LDLIBS); \
-	"$$tmp/pcm-precision-caps"
-
 # Format source code using clang-format
 indent:
 	@echo "Formatting source code..."

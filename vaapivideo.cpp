@@ -76,18 +76,12 @@ extern "C" {
 
 namespace {
 
+// ============================================================================
+// === SETUP PAGE ===
+// ============================================================================
+
 /// Label array of a cMenuEditStraItem.
 template <size_t N> using MenuLabels = std::array<const char *, N>;
-
-/// cMenuEditStraItem shows its strings verbatim, so the setup page hands it translated copies of the English
-/// label arrays. Both catalogs return pointers that outlive the page.
-template <size_t N> [[nodiscard]] auto TranslateLabels(const MenuLabels<N> &labels) -> MenuLabels<N> {
-    MenuLabels<N> out{};
-    for (size_t i = 0; i < N; ++i) {
-        out.at(i) = TrLabel(labels.at(i));
-    }
-    return out;
-}
 
 /// "Status<tab><what the Hyperion client does>", with the reason when it fails, for the setup page.
 [[nodiscard]] auto HyperionStatusLabel() -> std::string {
@@ -99,9 +93,15 @@ template <size_t N> [[nodiscard]] auto TranslateLabels(const MenuLabels<N> &labe
     return label;
 }
 
-// ============================================================================
-// === cMenuSetupVaapi ===
-// ============================================================================
+/// cMenuEditStraItem shows its strings verbatim, so the setup page hands it translated copies of the English
+/// label arrays. Both catalogs return pointers that outlive the page.
+template <size_t N> [[nodiscard]] auto TranslateLabels(const MenuLabels<N> &labels) -> MenuLabels<N> {
+    MenuLabels<N> out{};
+    for (size_t i = 0; i < N; ++i) {
+        out.at(i) = TrLabel(labels.at(i));
+    }
+    return out;
+}
 
 /// VDR setup page; edits stay in int scratch copies until Store().
 class cMenuSetupVaapi : public cMenuSetupPage {
@@ -111,6 +111,8 @@ class cMenuSetupVaapi : public cMenuSetupPage {
         // No clamping: cMenuEditIntItem's ctor (base of every cMenuEditStraItem here) clamps *value into range
         // before first use, so even a corrupt atomic cannot index past a label array.
         : editClearOnChannelSwitch(vaapiConfig.clearOnChannelSwitch.load(std::memory_order_relaxed) ? 1 : 0),
+          editDeband(vaapiConfig.deband.load(std::memory_order_relaxed) ? 1 : 0),
+          editDeepColor(static_cast<int>(vaapiConfig.deepColor.load(std::memory_order_relaxed))),
           editDeinterlaceMode(static_cast<int>(vaapiConfig.deinterlaceMode.load(std::memory_order_relaxed))),
           editDenoiseLevel(vaapiConfig.denoiseLevel.load(std::memory_order_relaxed)),
           editDenoiseMode(static_cast<int>(vaapiConfig.denoiseMode.load(std::memory_order_relaxed))),
@@ -215,6 +217,7 @@ class cMenuSetupVaapi : public cMenuSetupPage {
             Add(new cMenuEditIntItem(tr("Denoising strength"), &editDenoiseLevel, CONFIG_DENOISE_LEVEL_MIN,
                                      CONFIG_DENOISE_LEVEL_MAX));
         }
+        Add(new cMenuEditBoolItem(tr("Debanding"), &editDeband, off, on));
         Add(new cMenuEditStraItem(tr("Scaling"), &editScaleMode, kScaleCount, scaleLabels.data()));
         Add(new cMenuEditStraItem(tr("Sharpening"), &editSharpenMode, kSharpenCount, sharpenLabels.data()));
         if (editSharpenMode == static_cast<int>(SharpenMode::Hw)) {
@@ -222,6 +225,7 @@ class cMenuSetupVaapi : public cMenuSetupPage {
                                      CONFIG_SHARPEN_LEVEL_MAX));
         }
         Add(new cMenuEditStraItem(tr("HDR passthrough"), &editHdrMode, kHdrModeCount, hdrModeLabels.data()));
+        Add(new cMenuEditStraItem(tr("10-bit output"), &editDeepColor, kDeepColorCount, deepColorLabels.data()));
 
         // --- Display ---
         // Runtime CRTC mode switching. The match policies say WHAT to track, the source switches WHEN; all
@@ -284,6 +288,8 @@ class cMenuSetupVaapi : public cMenuSetupPage {
         // strength counts only when its mode is Hw: the other modes ignore it, and an edit left behind after
         // switching away is just stored.
         const bool postProcChanged =
+            vaapiConfig.deband.load(std::memory_order_relaxed) != (editDeband != 0) ||
+            static_cast<int>(vaapiConfig.deepColor.load(std::memory_order_relaxed)) != editDeepColor ||
             static_cast<int>(vaapiConfig.deinterlaceMode.load(std::memory_order_relaxed)) != editDeinterlaceMode ||
             static_cast<int>(vaapiConfig.denoiseMode.load(std::memory_order_relaxed)) != editDenoiseMode ||
             (editDenoiseMode == static_cast<int>(DenoiseMode::Hw) &&
@@ -312,6 +318,8 @@ class cMenuSetupVaapi : public cMenuSetupPage {
             vaapiConfig.hdrMode.exchange(static_cast<HdrMode>(editHdrMode), std::memory_order_relaxed);
         vaapiConfig.clearOnChannelSwitch.store(editClearOnChannelSwitch != 0, std::memory_order_relaxed);
         vaapiConfig.quickAction.store(static_cast<QuickAction>(editQuickAction), std::memory_order_relaxed);
+        vaapiConfig.deband.store(editDeband != 0, std::memory_order_relaxed);
+        vaapiConfig.deepColor.store(static_cast<DeepColorMode>(editDeepColor), std::memory_order_relaxed);
         vaapiConfig.deinterlaceMode.store(static_cast<DeinterlaceMode>(editDeinterlaceMode), std::memory_order_relaxed);
         vaapiConfig.denoiseLevel.store(editDenoiseLevel, std::memory_order_relaxed);
         vaapiConfig.denoiseMode.store(static_cast<DenoiseMode>(editDenoiseMode), std::memory_order_relaxed);
@@ -330,6 +338,8 @@ class cMenuSetupVaapi : public cMenuSetupPage {
         SetupStore("ClearOnChannelSwitch", editClearOnChannelSwitch);
         SetupStore("QuickAction", editQuickAction);
         // Post-processing policies; applied by the filter rebuild below, or any later rebuild.
+        SetupStore("Deband", editDeband);
+        SetupStore("DeepColor", editDeepColor);
         SetupStore("DeinterlaceMode", editDeinterlaceMode);
         SetupStore("DenoiseMode", editDenoiseMode);
         SetupStore("DenoiseLevel", editDenoiseLevel);
@@ -374,7 +384,8 @@ class cMenuSetupVaapi : public cMenuSetupPage {
                 }
             }
         }
-        // A post-processing change rebuilds only the filter graph: decoding stays on the GPU for every choice.
+        // A post-processing change rebuilds only the filter graph: decoding stays on the GPU for every choice. The
+        // 10-bit setting also moves the link depth, which the display applies with its next video commit.
         if (postProcChanged) {
             if (auto *device = dynamic_cast<cVaapiDevice *>(cDevice::PrimaryDevice()); device != nullptr) {
                 device->RefreshVideoFilters();
@@ -438,6 +449,16 @@ class cMenuSetupVaapi : public cMenuSetupPage {
     };
     static constexpr int kHdrModeCount = static_cast<int>(kHdrModeLabels.size());
     static_assert(kHdrModeCount == CONFIG_HDR_MODE_COUNT, "menu labels out of sync with enum");
+    ///@}
+
+    ///@{
+    /// Same pattern as kPassthroughModeLabels; rooted in DeepColorModeName().
+    static constexpr std::array kDeepColorLabels{
+        DeepColorModeName(DeepColorMode::Off),
+        DeepColorModeName(DeepColorMode::Auto),
+    };
+    static constexpr int kDeepColorCount = static_cast<int>(kDeepColorLabels.size());
+    static_assert(kDeepColorCount == CONFIG_DEEP_COLOR_MODE_COUNT, "menu labels out of sync with enum");
     ///@}
 
     ///@{
@@ -509,6 +530,7 @@ class cMenuSetupVaapi : public cMenuSetupPage {
     ///@{
     /// What the menu items point at: the arrays above, translated. Plain members, so they are built before
     /// the ctor body runs BuildMenu() and live exactly as long as the items that reference them.
+    MenuLabels<kDeepColorLabels.size()> deepColorLabels{TranslateLabels(kDeepColorLabels)};
     MenuLabels<kDeinterlaceLabels.size()> deinterlaceLabels{TranslateLabels(kDeinterlaceLabels)};
     MenuLabels<kDenoiseLabels.size()> denoiseLabels{TranslateLabels(kDenoiseLabels)};
     MenuLabels<kHdrModeLabels.size()> hdrModeLabels{TranslateLabels(kHdrModeLabels)};
@@ -526,6 +548,8 @@ class cMenuSetupVaapi : public cMenuSetupPage {
     /// only in Store(), so Back discards everything. All int, as cMenuEdit*Item binds int: a bool is 0/1, an enum
     /// an index into its `k<Name>Labels` array.
     int editClearOnChannelSwitch;
+    int editDeband;
+    int editDeepColor;
     int editDeinterlaceMode;
     int editDenoiseLevel;
     int editDenoiseMode;
@@ -549,19 +573,31 @@ class cMenuSetupVaapi : public cMenuSetupPage {
     ///@}
     /// Scratch copy of the Hyperion server, edited in place by its cMenuEditStrItem.
     std::array<char, CONFIG_HYPERION_SERVER_CAPACITY> editHyperionServer{};
+    std::array<int, CONFIG_ZOOM_PRESET_COUNT> editZoomLevel{}; ///< Per-preset zoom level (tenths-of-%).
     cOsdItem *hyperionServerItem{}; ///< The server item while it is listed, else null; owned by the menu
     bool hyperionServerRefused{};   ///< Store() refused editHyperionServer: ProcessKey() keeps the page open
     cOsdItem *hyperionStatusItem{}; ///< The status line while it is listed, else null; owned by the menu
     uint32_t hyperionStatusShown{}; ///< vaapiConfig.hyperionStatusGeneration the status line shows
-    std::array<int, CONFIG_ZOOM_PRESET_COUNT> editZoomLevel{}; ///< Per-preset zoom level (tenths-of-%).
 };
 
 // ============================================================================
 // === QUICK ACTIONS ===
 // ============================================================================
 
-// One-shot actions shared by the quick menu and a direct main-menu hook (setup "Quick action"). Each flashes
-// the new state; the caller closes the OSD. QueueMessage, not Message: MainMenuAction() must not block.
+// The actions are one-shot and shared by the quick menu and a direct main-menu hook (setup "Quick action"). Each
+// flashes the new state; the caller closes the OSD. QueueMessage, not Message: MainMenuAction() must not block.
+
+/// "Ambient light: <pick>" for the OSD.
+[[nodiscard]] auto AmbientStatusLabel() -> std::string {
+    const AmbientSetting pick = vaapiConfig.GetAmbient();
+    std::string_view shown = pick.effect;
+    if (pick.mode == AmbientMode::Video) {
+        shown = tr("Video");
+    } else if (pick.mode == AmbientMode::Off) {
+        shown = tr("Off");
+    }
+    return std::format("{}: {}", tr("Ambient light"), shown);
+}
 
 /// Cycle the zoom one stop; refused while the device is not attached.
 auto CycleZoomAction(cVaapiDevice *device) -> void {
@@ -584,40 +620,9 @@ auto TogglePassthroughAction(cVaapiDevice *device) -> void {
     Skins.QueueMessage(mtInfo, cVaapiDevice::PassthroughStatusLabel().c_str());
 }
 
-/// "Ambient light: <pick>" for the OSD.
-[[nodiscard]] auto AmbientStatusLabel() -> std::string {
-    const AmbientSetting pick = vaapiConfig.GetAmbient();
-    std::string_view shown = pick.effect;
-    if (pick.mode == AmbientMode::Video) {
-        shown = tr("Video");
-    } else if (pick.mode == AmbientMode::Off) {
-        shown = tr("Off");
-    }
-    return std::format("{}: {}", tr("Ambient light"), shown);
-}
-
 // ============================================================================
-// === cVaapiHyperionTest ===
+// === HYPERION TEST PATTERN ===
 // ============================================================================
-
-/// One-shot "open the test pattern" flag: set by the ambient light menu, consumed by MainMenuAction(); both on the
-/// main thread, no lock.
-[[nodiscard]] auto PendingHyperionTest() -> bool & {
-    static bool pending = false;
-    return pending;
-}
-
-/// Close the menus and open the test pattern through MainMenuAction(): it needs the screen to itself, as an OSD over
-/// an open menu loses the screen whenever the skin redraws the menu.
-auto RequestHyperionTest() -> void {
-    PendingHyperionTest() = true;
-    // CallPlugin fails only while another plugin call is pending; then drop the flag, or the next menu open would
-    // show the test.
-    if (!cRemote::CallPlugin(PLUGIN_NAME)) [[unlikely]] {
-        esyslog("vaapivideo: cannot open the test pattern -- CallPlugin busy");
-        PendingHyperionTest() = false;
-    }
-}
 
 /// Full-screen test pattern on the screen and the LEDs at once; Up/Down switch the pattern, Left/Right step it by
 /// hand, OK or Back end it. Each phase reaches the client through vaapiConfig.hyperionTest right after the OSD flush,
@@ -754,8 +759,27 @@ class cVaapiHyperionTest : public cOsdObject {
     cTimeMs phaseTimer;                                       ///< Runs out when the next phase is due
 };
 
+/// One-shot "open the test pattern" flag: set by the ambient light menu, consumed by MainMenuAction(); both on the
+/// main thread, no lock.
+[[nodiscard]] auto PendingHyperionTest() -> bool & {
+    static bool pending = false;
+    return pending;
+}
+
+/// Close the menus and open the test pattern through MainMenuAction(): it needs the screen to itself, as an OSD over
+/// an open menu loses the screen whenever the skin redraws the menu.
+auto RequestHyperionTest() -> void {
+    PendingHyperionTest() = true;
+    // CallPlugin fails only while another plugin call is pending; then drop the flag, or the next menu open would
+    // show the test.
+    if (!cRemote::CallPlugin(PLUGIN_NAME)) [[unlikely]] {
+        esyslog("vaapivideo: cannot open the test pattern -- CallPlugin busy");
+        PendingHyperionTest() = false;
+    }
+}
+
 // ============================================================================
-// === cVaapiAmbientMenu ===
+// === AMBIENT LIGHT MENU ===
 // ============================================================================
 
 /// What the ambient light shows: the video, nothing, or an effect Hyperion lists; "Test pattern" opens
@@ -821,7 +845,7 @@ class cVaapiAmbientMenu : public cOsdMenu {
 };
 
 // ============================================================================
-// === cVaapiQuickMenu ===
+// === QUICK MENU ===
 // ============================================================================
 
 /// The plugin's main menu, three fixed lines and, while Hyperion is on, a fourth. OK on line 1 cycles the zoom one
@@ -831,9 +855,9 @@ class cVaapiAmbientMenu : public cOsdMenu {
 /// "Quick action" other than off bypasses this menu.
 class cVaapiQuickMenu : public cOsdMenu {
   public:
-    /// @p device may be null (no device); @p mediaDir is the mediaplayer's browser root.
-    cVaapiQuickMenu(cVaapiDevice *device, std::string mediaDir)
-        : cOsdMenu(tr("VAAPI Video")), device_(device), mediaDir_(std::move(mediaDir)) {
+    /// @p vaapiDevice may be null (no device); @p browserRoot is the mediaplayer's browser root.
+    cVaapiQuickMenu(cVaapiDevice *vaapiDevice, std::string browserRoot)
+        : cOsdMenu(tr("VAAPI Video")), device(vaapiDevice), mediaDir(std::move(browserRoot)) {
         BuildMenu();
     }
 
@@ -843,12 +867,12 @@ class cVaapiQuickMenu : public cOsdMenu {
         if (state == osUnknown && (key & ~k_Repeat) == kOk) {
             switch (Current()) {
                 case 0: // Zoom: cycle one stop and leave the menu
-                    CycleZoomAction(device_);
+                    CycleZoomAction(device);
                     return osEnd;
                 case 1: // Mediaplayer
-                    return AddSubMenu(new cVaapiFileBrowser(mediaDir_));
+                    return AddSubMenu(new cVaapiFileBrowser(mediaDir));
                 case 2: // Audio passthrough: toggle and leave the menu
-                    TogglePassthroughAction(device_);
+                    TogglePassthroughAction(device);
                     return osEnd;
                 default: // Ambient light
                     return AddSubMenu(new cVaapiAmbientMenu());
@@ -871,12 +895,12 @@ class cVaapiQuickMenu : public cOsdMenu {
         SetCurrent(Get(currentItem < 0 ? 0 : currentItem));
     }
 
-    cVaapiDevice *device_; ///< Borrowed; for CycleZoom() / TogglePassthrough().
-    std::string mediaDir_; ///< Browser root for the mediaplayer item.
+    cVaapiDevice *device; ///< Borrowed; for CycleZoom() / TogglePassthrough().
+    std::string mediaDir; ///< Browser root for the mediaplayer item.
 };
 
 // ============================================================================
-// === cVaapiVideoPlugin ===
+// === PLUGIN ===
 // ============================================================================
 
 /// Top-level VDR plugin: arg parsing, lifecycle, setup menu, SVDRP, and service API.
@@ -900,7 +924,6 @@ class cVaapiVideoPlugin : public cPlugin {
     [[nodiscard]] auto CommandLineHelp() -> const char * override;
     [[nodiscard]] auto Description() -> const char * override { return tr(PLUGIN_DESCRIPTION); }
     auto Housekeeping() -> void override;
-    auto MainThreadHook() -> void override;
     [[nodiscard]] auto Initialize() -> bool override;
     [[nodiscard]] auto MainMenuAction() -> cOsdObject * override;
     [[nodiscard]] auto MainMenuEntry() -> const char * override;
@@ -923,6 +946,9 @@ class cVaapiVideoPlugin : public cPlugin {
     /// Returns an empty cString and logs errors on failure.
     [[nodiscard]] auto ResolveDrmDevice() const -> cString;
 
+    // ========================================================================
+    // === STATE ===
+    // ========================================================================
     cString audioDevice;       ///< ALSA device (-a / --audio); defaults to "default".
     cString connectorName;     ///< DRM connector (-c / --connector); empty = first connected.
     cString drmPath;           ///< DRM device path (-d / --drm); empty = auto-detect.
@@ -934,16 +960,12 @@ class cVaapiVideoPlugin : public cPlugin {
     cVaapiDevice *vaapiDevice{nullptr};
 };
 
-// ============================================================================
-// === cVaapiVideoPlugin -- SPECIAL MEMBERS ===
-// ============================================================================
-
 cVaapiVideoPlugin::cVaapiVideoPlugin() : audioDevice("default") { dsyslog("vaapivideo: plugin created"); }
 
 cVaapiVideoPlugin::~cVaapiVideoPlugin() noexcept = default;
 
 // ============================================================================
-// === cVaapiVideoPlugin -- cPlugin OVERRIDES ===
+// === cPlugin OVERRIDES ===
 // ============================================================================
 
 auto cVaapiVideoPlugin::CommandLineHelp() -> const char * {
@@ -973,12 +995,6 @@ auto cVaapiVideoPlugin::Housekeeping() -> void {
     FlushPendingBookmarkSave(); // flush bookmarks staged off-thread (SVDRP teardown); else a no-op
 }
 
-auto cVaapiVideoPlugin::MainThreadHook() -> void {
-    if (vaapiDevice) {
-        vaapiDevice->UpdateZapCacheAvailability();
-    }
-}
-
 auto cVaapiVideoPlugin::Initialize() -> bool {
     // PPS/SPS parse errors during initial stream acquisition flood the log; only fatal FFmpeg errors are relevant.
     av_log_set_level(AV_LOG_FATAL);
@@ -991,8 +1007,6 @@ auto cVaapiVideoPlugin::Initialize() -> bool {
     if (isempty(*resolvedDrm)) {
         return false;
     }
-
-    dsyslog("vaapivideo: audio device '%s'", *audioDevice);
 
     dsyslog("vaapivideo: creating the device (DRM '%s', audio '%s', detached=%d)", *resolvedDrm, *audioDevice,
             startDetached ? 1 : 0);
@@ -1125,9 +1139,10 @@ auto cVaapiVideoPlugin::ProcessArgs(int argc, char **argv) -> bool {
 }
 
 // Inter-plugin service API. data==nullptr is a capability probe; non-null fills the typed result.
-//   "VaapiVideo-Available-v1.0"  -- bool*    -- hardware decoder is ready
-//   "VaapiVideo-IsReady-v1.0"    -- bool*    -- device fully initialized (not detached)
-//   "VaapiVideo-DeviceType-v1.0" -- cString* -- device type ("VAAPI"; "N/A" without a device)
+//   "VaapiVideo-Available-v1.0"    -- bool*     -- hardware decoder is ready
+//   "VaapiVideo-IsReady-v1.0"      -- bool*     -- device fully initialized (not detached)
+//   "VaapiVideo-DeviceType-v1.0"   -- cString*  -- device type ("VAAPI"; "N/A" without a device)
+//   "VaapiVideo-FirstPicture-v1.0" -- uint64_t* -- stream count << 1 | first picture committed; 0: none to come
 auto cVaapiVideoPlugin::Service(const char *serviceId, void *data) -> bool {
     if (serviceId == nullptr) {
         return false;
@@ -1159,14 +1174,6 @@ auto cVaapiVideoPlugin::Service(const char *serviceId, void *data) -> bool {
         return true;
     }
 
-    // Optional read-only main-thread preview contract. No playback mutation.
-    if (std::strcmp(serviceId, "VaapiVideo-FrameState-v1.0") == 0) {
-        if (data != nullptr) {
-            *static_cast<uint64_t *>(data) = vaapiDevice ? vaapiDevice->GetFrameState() : 0;
-        }
-        return true;
-    }
-
     if (strcmp(serviceId, "VaapiVideo-Available-v1.0") == 0) {
         if (data != nullptr) {
             *static_cast<bool *>(data) = vaapiDevice != nullptr && vaapiDevice->HasDecoder();
@@ -1188,6 +1195,14 @@ auto cVaapiVideoPlugin::Service(const char *serviceId, void *data) -> bool {
         return true;
     }
 
+    if (strcmp(serviceId, "VaapiVideo-FirstPicture-v1.0") == 0 ||
+        strcmp(serviceId, "VaapiVideo-FrameState-v1.0") == 0) {
+        if (data != nullptr) {
+            *static_cast<uint64_t *>(data) = vaapiDevice ? vaapiDevice->GetFirstPicture() : 0;
+        }
+        return true;
+    }
+
     return false; // unknown ID -- VDR will try other plugins
 }
 
@@ -1204,8 +1219,7 @@ auto cVaapiVideoPlugin::Start() -> bool {
         esyslog("vaapivideo: cannot start -- device not created");
         return false;
     }
-
-    vaapiDevice->InitZapCache();
+    vaapiDevice->LookupZapCache(); // before VDR's first live switch, which follows every plugin's Start()
 
     // Detached: MarkStartupComplete() arms the MakePrimaryDevice() gate, so a later primary switch attaches; the
     // setup.conf-driven promotion that already ran does not.
@@ -1233,7 +1247,7 @@ auto cVaapiVideoPlugin::Start() -> bool {
         vaapiDevice = nullptr;
         return false;
     }
-    isyslog("vaapivideo: started as primary device");
+    dsyslog("vaapivideo: started as primary device");
     vaapiDevice->MarkStartupComplete();
     return true;
 }
@@ -1510,7 +1524,7 @@ auto cVaapiVideoPlugin::SVDRPHelpPages() -> const char ** {
 }
 
 // ============================================================================
-// === cVaapiVideoPlugin -- DRM DEVICE LOOKUP ===
+// === DRM DEVICE LOOKUP ===
 // ============================================================================
 
 auto cVaapiVideoPlugin::ResolveDrmDevice() const -> cString {
@@ -1525,7 +1539,7 @@ auto cVaapiVideoPlugin::ResolveDrmDevice() const -> cString {
         return "/dev/dri/card0";
     }
 
-    dsyslog("vaapivideo: /dev/dri/card0 not accessible -- enumerating DRM devices");
+    dsyslog("vaapivideo: '/dev/dri/card0' not accessible -- enumerating DRM devices");
     DrmDevices drmEnum;
     if (!drmEnum.Enumerate()) {
         esyslog("vaapivideo: cannot enumerate DRM devices -- pass one with -d /dev/dri/cardN");
@@ -1544,11 +1558,11 @@ auto cVaapiVideoPlugin::ResolveDrmDevice() const -> cString {
     return {};
 }
 
+} // namespace
+
 // ============================================================================
 // === VDR PLUGIN FACTORY ===
 // ============================================================================
-
-} // namespace
 
 /// VDR entry point: expands to the exported factory the plugin loader calls (see PLUGINS.html).
 // NOLINTNEXTLINE(misc-const-correctness) -- VDR's macro declares VDRPluginDestroyer(PluginClass *p)
