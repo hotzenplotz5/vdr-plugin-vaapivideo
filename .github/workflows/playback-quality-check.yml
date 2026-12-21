@@ -1,7 +1,7 @@
 name: Playback quality native build (fork only)
 on:
   push:
-    branches: [main, work/upstream-1.12.0]
+    branches: [main, work/upstream-1.12.0, work/mediaplayer-service]
   workflow_dispatch:
 permissions:
   contents: read
@@ -16,6 +16,10 @@ jobs:
           g++ -std=c++20 -Wall -Wextra -Werror -I. tests/still-lease.cpp -o /tmp/still-lease
           /tmp/still-lease
           python3 tests/still-device-contract.py
+          for source in tests/mediaplayer-service.cpp tests/mediaplayer-session.cpp; do
+            g++ -std=c++20 -Wall -Wextra -Werror -Wconversion -Wsign-conversion -Wshadow -pthread "$source" -o /tmp/mp-contract
+            /tmp/mp-contract
+          done
           g++ -std=c++20 -Wall -Wextra -Wconversion -Wsign-conversion -Werror -I. tests/pcm-samples.cpp -o /tmp/pcm-samples
           /tmp/pcm-samples
   resolute:
