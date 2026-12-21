@@ -34,6 +34,8 @@
  */
 
 #include "mediaplayer.h"
+#include "mediaplayer-session.h"
+#include <sys/stat.h>
 #include "audio.h"
 #include "common.h"
 #include "config.h"
@@ -671,7 +673,35 @@ auto RequestBrowserReopen() -> void {
     }
 }
 
-auto StartPlayback(PlaylistEntry origin, std::vector<PlaylistEntry> folder) -> StartPlaybackResult {
+namespace {
+namespace mp = VaapiMediaplayer;
+mp::Sessions sessions;
+
+bool ReplayBusy() {
+    cMutexLock lock;
+    return cControl::Control(lock, true) != nullptr;
+}
+} // namespace
+
+bool HandleMediaplayerService(std::string_view name, void *data) {
+    if (name == mp::StatusId) return !data || sessions.query(*static_cast<mp::Status *>(data));
+    if (name != mp::StartId) return false;
+    if (!data) return true;
+    auto &request = *static_cast<mp::Start *>(data);
+    return sessions.start(request, [&request](uint64_t id) {
+        if (!cThread::IsMainThread()) return mp::Result::Unavailable;
+        if (ReplayBusy()) return mp::Result::Busy;
+        const std::string path{request.path};
+        if (IsPlaylistUri(path) || IsPictureUri(path) || !IsMediaUri(path)) return mp::Result::Invalid;
+        const std::string title = request.title && *request.title ? std::string{request.title} : Basename(path);
+        bool busy = false;
+        const auto result = StartPlayback(PlaylistEntry{.title = title, .uri = path, .serviceId = id}, {}, &busy);
+        if (busy) return mp::Result::Busy;
+        return result == StartPlaybackResult::Started ? mp::Result::Accepted : mp::Result::Unavailable;
+    });
+}
+
+auto StartPlayback(PlaylistEntry origin, std::vector<PlaylistEntry> folder, bool *busy) -> StartPlaybackResult {
     if (origin.uri.empty()) [[unlikely]] {
         esyslog("vaapivideo/mediaplayer: cannot play -- empty URI");
         return StartPlaybackResult::EmptyPlaylist;
@@ -731,6 +761,10 @@ auto StartPlayback(PlaylistEntry origin, std::vector<PlaylistEntry> folder) -> S
                 break;
             }
         }
+    }
+    if (origin.serviceId && ReplayBusy()) {
+        if (busy) *busy = true;
+        return StartPlaybackResult::DeviceNotReady;
     }
     // cControl::Launch takes ownership and destroys via cControl::Shutdown / next Launch.
     cControl::Launch(new cVaapiControl(std::move(origin.uri), std::move(entries), startIndex, resumeMs, isPlaylist));
@@ -914,7 +948,7 @@ auto cVaapiMediaSource::Close() noexcept -> void {
     eofReached = false;
 }
 
-[[nodiscard]] auto cVaapiMediaSource::Open(std::string_view uri) -> bool {
+[[nodiscard]] auto cVaapiMediaSource::Open(std::string_view uri, uint64_t requestId) -> bool {
     Close();
 
     const std::string uriStr{uri};
@@ -933,7 +967,25 @@ auto cVaapiMediaSource::Close() noexcept -> void {
         avformat_free_context(raw);
         return false;
     }
-    const int openRet = avformat_open_input(&raw, uriStr.c_str(), nullptr, &options); // frees raw on failure
+    localRequest = requestId;
+    // Pin the checked regular file on the demux worker until FFmpeg owns its descriptor.
+    int pinned = -1;
+    std::string inputPath = uriStr;
+    if (localRequest) {
+        pinned = ::open(uriStr.c_str(), O_PATH | O_CLOEXEC);
+        struct stat info {};
+        if (pinned < 0 || ::fstat(pinned, &info) != 0 || !S_ISREG(info.st_mode) ||
+            av_dict_set(&options, "protocol_whitelist", "file", 0) < 0 ||
+            av_dict_set(&options, "format_whitelist", "matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,avi,mpeg,mpegts", 0) < 0) {
+            if (pinned >= 0) ::close(pinned);
+            av_dict_free(&options);
+            avformat_free_context(raw);
+            return false;
+        }
+        inputPath = std::format("/proc/self/fd/{}", pinned);
+    }
+    const int openRet = avformat_open_input(&raw, inputPath.c_str(), nullptr, &options);
+    if (pinned >= 0) ::close(pinned);
     av_dict_free(&options);
     if (openRet < 0) {
         // AVERROR_EXIT = our interrupt callback fired; not a user-visible error.
@@ -1067,6 +1119,7 @@ auto cVaapiMediaSource::Close() noexcept -> void {
             return AVERROR(EAGAIN);
         }
         if (ret < 0) {
+            if (localRequest) sessions.fail(localRequest, mp::Error::Decode);
             esyslog("vaapivideo/mediaplayer: av_read_frame failed: %s -- ending the stream", AvErr(ret).data());
             eofReached = true;
             return AVERROR_EOF;
@@ -1685,7 +1738,8 @@ namespace {
 
 cVaapiPlayer::cVaapiPlayer(std::string uri, std::vector<PlaylistEntry> entries, size_t startIndex, int startMs,
                            bool isPlaylist)
-    : cPlayer(pmAudioVideo), cThread("vaapivideo/mediaplayer"), currentIndex(startIndex), originIsPlaylist(isPlaylist),
+    : cPlayer(pmAudioVideo), cThread("vaapivideo/mediaplayer"), currentIndex(startIndex),
+      sessionId(entries.empty() ? 0 : entries.front().serviceId), originIsPlaylist(isPlaylist),
       originUri(std::move(uri)), playlist(std::move(entries)), startPositionMs(startMs) {
     if (playlist.empty()) {
         esyslog("vaapivideo/mediaplayer: empty playlist");
@@ -1996,6 +2050,7 @@ auto cVaapiPlayer::RunDemux() -> void {
     const size_t first = currentIndex.load(std::memory_order_acquire);
     if (!OpenPlayableEntry(first, +1)) {
         if (!stopping.load(std::memory_order_acquire)) {
+            if (sessionId) sessions.fail(sessionId, mp::Error::Open);
             esyslog("vaapivideo/mediaplayer: no playlist entry could be opened");
         }
         state.store(State::Stopped, std::memory_order_release);
@@ -2293,6 +2348,7 @@ auto cVaapiPlayer::RunDemux() -> void {
                 subtitleSwitch.pending.load(std::memory_order_acquire)) {
                 continue;
             }
+            PublishSession();
             AdvancePlaylist(+1);
             if (state.load(std::memory_order_acquire) == State::Eof) {
                 break;
@@ -2466,9 +2522,13 @@ auto cVaapiPlayer::DrainTailAtEof() -> void {
     std::unique_ptr<cVaapiMediaSource> nextSource;
     if (!IsPictureUri(entry.uri)) {
         nextSource = std::make_unique<cVaapiMediaSource>(&stopping, &ioInterrupt);
-        if (!nextSource->Open(entry.uri)) {
+        if (!nextSource->Open(entry.uri, sessionId)) {
             return false;
         }
+    }
+    if (sessionId && (!nextSource || nextSource->IsPicture() || !nextSource->HasVideo())) {
+        sessions.fail(sessionId, mp::Error::Unsupported);
+        return false;
     }
     if (!nextSource || nextSource->IsPicture()) {
         // ShowEntryStill() decodes it, from the probed input if there is one, so a URL is fetched once. A still
@@ -2511,6 +2571,7 @@ auto cVaapiPlayer::DrainTailAtEof() -> void {
         }
     }
     if (!vaapiDev->OpenForMediaplayer(nextSource->GetVideoInfo(), nextSource->GetAudioInfo())) {
+        if (sessionId) sessions.fail(sessionId, mp::Error::Device);
         vaapiDev->ClearForMediaplayer();
         return false;
     }
@@ -3280,7 +3341,22 @@ auto cVaapiPlayer::WakeDemux() -> void {
 // === CONTROL ===
 // ============================================================================
 
+void cVaapiPlayer::PublishSession() {
+    if (!sessionId || !IsEntryOpen()) return;
+    auto *output = FindPrimaryVaapiDevice();
+    if (!output || !output->IsHardwareReady()) {
+        sessions.fail(sessionId, mp::Error::Device);
+        return;
+    }
+    int position = 0;
+    int duration = 0;
+    if (GetIndex(position, duration)) {
+        sessions.update(sessionId, (output->GetFirstPicture() & 1U) != 0, IsPaused(), position, duration);
+    }
+}
+
 cVaapiControl::cVaapiControl(cVaapiPlayer *typedPlayer) : cControl(typedPlayer), player(typedPlayer) {
+    serviceRequest = typedPlayer->SessionId();
     barTimeout.Set(0);
     lastBarRefresh.Set(0);
 
@@ -3307,6 +3383,7 @@ cVaapiControl::~cVaapiControl() noexcept {
     // Null the base alias BEFORE deleting the player (cf. cDvbPlayerControl::Stop in vdr/dvbplayer.c).
     cControl::player = nullptr;
     player.reset();
+    if (serviceRequest) sessions.release(serviceRequest, serviceFinished);
     dsyslog("vaapivideo/mediaplayer: control destroyed");
 }
 
@@ -3350,13 +3427,15 @@ auto cVaapiControl::Hide() -> void { HideReplayBar(); }
     if (!player) {
         return osEnd;
     }
+    if (serviceRequest) player->PublishSession();
     if (player->IsFinished()) {
+        serviceFinished = true;
         // Nothing played: say so on screen, the log alone tells the viewer nothing.
         if (!player->HasPlaybackStarted()) {
             Skins.QueueMessage(mtError, tr("Cannot start playback"));
         }
         // EOF / failed open: reopen the browser instead of dropping to live TV, like Stop below.
-        RequestBrowserReopen();
+        if (!serviceRequest) RequestBrowserReopen();
         return osEnd;
     }
     if (!player->IsEntryOpen()) {
@@ -3364,7 +3443,7 @@ auto cVaapiControl::Hide() -> void { HideReplayBar(); }
         // closed or on a half-set-up one. Leaving works, and Next/Prev step on, cutting a slow open short.
         const auto plain = static_cast<eKeys>(Key & ~k_Repeat);
         if (plain == kBack || plain == kStop) {
-            RequestBrowserReopen();
+            if (!serviceRequest) RequestBrowserReopen();
             return osEnd;
         }
         if ((plain == kNext || plain == kPrev) && plain == Key) {
@@ -3466,7 +3545,7 @@ auto cVaapiControl::Hide() -> void { HideReplayBar(); }
         case kStop:
             // Reopen the browser, not live TV; the dtor saves the bookmark its cursor lands on.
             dsyslog("vaapivideo/mediaplayer: key Back/Stop -- return to file browser");
-            RequestBrowserReopen();
+            if (!serviceRequest) RequestBrowserReopen();
             return osEnd;
 
         default:
@@ -3614,7 +3693,7 @@ auto cVaapiControl::ShowReplayBar() -> void {
         case kBack:
         case kStop:
             dsyslog("vaapivideo/mediaplayer: key Back/Stop -- return to file browser");
-            RequestBrowserReopen();
+            if (!serviceRequest) RequestBrowserReopen();
             return osEnd;
         default:
             return osContinue; // seek, trick and zoom keys mean nothing on a picture
