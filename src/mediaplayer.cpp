@@ -117,6 +117,7 @@ extern "C" {
 #include <vdr/skins.h>
 #include <vdr/status.h>
 #include <vdr/thread.h>
+#include <vdr/transfer.h>
 #include <vdr/tools.h>
 #pragma GCC diagnostic pop
 
@@ -679,7 +680,9 @@ mp::Sessions sessions;
 
 bool ReplayBusy() {
     cMutexLock lock;
-    return cControl::Control(lock, true) != nullptr;
+    // VDR uses a hidden transfer control for live TV on output-only devices.
+    auto *current = cControl::Control(lock, true);
+    return current != nullptr && dynamic_cast<cTransferControl *>(current) == nullptr;
 }
 } // namespace
 
@@ -2006,6 +2009,7 @@ auto cVaapiPlayer::Activate(bool On) -> void {
     if (On) {
         demuxRunning.store(true, std::memory_order_release);
         if (!Start()) [[unlikely]] {
+            if (sessionId) sessions.fail(sessionId, mp::Error::Device);
             demuxRunning.store(false, std::memory_order_release);
             state.store(State::Stopped, std::memory_order_release);
         }
@@ -2570,6 +2574,8 @@ auto cVaapiPlayer::DrainTailAtEof() -> void {
                            .width = static_cast<uint32_t>(videoInfo.codedWidth)};
         }
     }
+    // Establish a fresh display generation before feeding the first service packet.
+    if (sessionId) vaapiDev->ClearForMediaplayer();
     if (!vaapiDev->OpenForMediaplayer(nextSource->GetVideoInfo(), nextSource->GetAudioInfo())) {
         if (sessionId) sessions.fail(sessionId, mp::Error::Device);
         vaapiDev->ClearForMediaplayer();
