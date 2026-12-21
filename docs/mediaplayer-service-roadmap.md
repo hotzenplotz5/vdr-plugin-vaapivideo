@@ -19,7 +19,9 @@ Keep remote keys, bookmarks, audio, subtitles and rendering in vaapivideo.
 
 Use two optional service IDs. A null data pointer probes support without
 starting playback. A recognized call reports the outcome in its payload.
-Agree on names, ownership and state transitions before publishing a header.
+The [draft header](../src/mediaplayer-service.h) and
+[standalone caller](../tests/mediaplayer-service.cpp) are available for review.
+Names and semantics remain provisional until upstream review in MP.4.
 
 | Proposed service | Input | Output |
 | --- | --- | --- |
@@ -40,6 +42,51 @@ Agree on names, ownership and state transitions before publishing a header.
 - The caller resolves authorized media entries. Start with regular local
   video files only. Exclude playlists, URLs, devices and FIFOs from v1.
   Leave existing SVDRP and browser behaviour unchanged.
+
+## MP.1 integration rules
+
+The caller probes both IDs on the named vaapivideo plugin. Use the same
+native ABI and exact structure size and version. Initialize reserved fields
+to zero. A false return invalidates the response. Accepted reserves an ID
+in Opening. Reject a second launch as Busy. An ownership race after
+acceptance becomes Failed with Busy. Check the actual regular file and
+exclude playlist inputs in the provider before handing it to the player.
+
+Opening becomes Playing on the first confirmed video presentation for
+that request. Opening the container alone is insufficient. Pause and
+resume alternate Paused and Playing. Trick play stays Playing. Positions
+are media time and can decrease. EOF after presentation yields Ended,
+explicit cancellation yields Stopped and errors yield Failed. An empty
+input without a presented frame cannot succeed. Terminal results are
+immutable. Discard delayed events for retired IDs.
+
+Service launches suppress the native browser on every exit path. Preserve
+the browser and SVDRP behaviour for other launches. Publish terminal status
+after detaching the service control. The caller restores its saved selection
+once on the main thread if still interested and no other UI or replay
+owns the foreground. Never steal focus after another user action.
+Invalidate pending IDs on provider shutdown or replacement.
+
+Run from the repository root with assertions enabled.
+
+```sh
+g++ -std=c++20 -Wall -Wextra -Werror -pedantic tests/mediaplayer-service.cpp -o /tmp/mp1-contract
+/tmp/mp1-contract
+```
+
+The test double simulates events and selected invalid inputs. Real file
+checks, presentation evidence, locking and VDR control lifetime require MP.2.
+SuiteOSD navigation requires MP.3.
+
+## MP.0 observations on yaVDR
+
+VDR 2.8.4, vaapivideo 1.12.0, SuiteOSD 0.9.70~dev. MKV and MP4 opened.
+Corrupt and missing files failed asynchronously after SVDRP 900.
+Two transport runs at b5b202a8 passed pause, resume, jumps, both trick
+directions and two normal-speed intervals after each exit. An earlier
+run acquired a marker only during diagnostics at 14 s. The longer
+startup allowance at e954900c was tested locally. Track switching,
+subtitles and the default-skin comparison remain unverified.
 
 ## Delivery and acceptance
 
