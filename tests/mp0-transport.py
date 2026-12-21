@@ -183,12 +183,19 @@ def run(path):
                 print(grab, err)
         else:
             raise RuntimeError("Kein Messweg erkannt")
+        previous = None
         for name in ("Normal", "Pause", "Play", "Right", "Left", "Right",
                      "Right", "FastFwd", "Play", "FastRew", "Play"):
             idle()
             t, p = sample()
             if name != "Normal":
                 key(name)
+            if name == "Play" and previous in ("FastFwd", "FastRew"):
+                # The last GRAB started before HITK. Keep that interval visible.
+                time.sleep(1.0)
+                v, r = sample()
+                print(f"Umschalten {previous} -> Play: {p:.1f} -> {r:.1f} s in {v-t:.2f} s", flush=True)
+                t, p = v, r
             if name == "Pause":
                 time.sleep(.65)
                 t, p = sample()
@@ -197,10 +204,18 @@ def run(path):
             ok = evaluate(name, u-t, q-p)
             print(f"{name:9} {p:5.1f} -> {q:5.1f} s in {u-t:.2f} s  "
                   f"{'PASS' if ok else 'ABWEICHUNG'}", flush=True)
+            if name == "Play" and previous in ("FastFwd", "FastRew"):
+                time.sleep(2.4)
+                w, s = sample()
+                confirmed = evaluate(name, w-u, s-q)
+                print(f"Play 2    {q:5.1f} -> {s:5.1f} s in {w-u:.2f} s  "
+                      f"{'PASS' if confirmed else 'ABWEICHUNG'}", flush=True)
+                ok = ok and confirmed
             if not ok:
-                failed.append(name)
+                failed.append(name+" nach "+str(previous))
                 if name in ("Pause", "Play", "Normal"):
                     break
+            previous = name
     except Exception:
         diagnose()
         try:
