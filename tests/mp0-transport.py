@@ -16,6 +16,12 @@ tag = secrets.randbelow(127) + 1
 grab = "GRAB .jpg 90 320 180"
 
 
+def marker(tick):
+    import binascii
+    crc = binascii.crc_hqx(bytes((tag, tick >> 8, tick & 255)), 0) & 63
+    return f"{tag:08b}{tick:010b}{crc:06b}"
+
+
 def fixture(path):
     # 25 fps, 0.2 s ticks. Two complementary rows protect against unrelated frames.
     cmd = ["ffmpeg", "-v", "error", "-f", "rawvideo", "-pix_fmt", "gray",
@@ -25,11 +31,11 @@ def fixture(path):
            "-preset", "ultrafast", "-g", "25", "-sc_threshold", "0", str(path)]
     with sp.Popen(cmd, stdin=sp.PIPE) as proc:
         for tick in range(600):
-            bits = f"{tag:08b}{tick:010b}"
-            row = b"".join(bytes([235 if bit == "1" else 20])*16 for bit in bits)
+            bits = marker(tick)
+            row = b"".join(bytes([235 if bit == "1" else 20])*8 for bit in bits)
             inv = bytes(255-v for v in row)
-            top = b"\x60"*16+row+b"\x60"*16
-            bottom = b"\x60"*16+inv+b"\x60"*16
+            top = b"\x60"*64+row+b"\x60"*64
+            bottom = b"\x60"*64+inv+b"\x60"*64
             frame = (top*15 + bottom*15)*6
             proc.stdin.write(frame*5)
         proc.stdin.close()
@@ -45,34 +51,28 @@ def decode(jpeg):
                              input=jpeg, timeout=4)
     if len(pixels) != 57600:
         raise ValueError("Bildgröße")
-    # Search for complementary bands, including letterboxed or zoomed frames.
-    best = 0
+    # Measure both ends of the central stripe independently of display zoom.
+    from collections import Counter
+    patterns = Counter()
     hits = {}
-    for step in (15, 12, 18, 9):
-        for y in range(2, 180-step, 4):
-            a = pixels[y*320:(y+1)*320]
-            b = pixels[(y+step)*320:(y+step+1)*320]
-            if abs(a[160]-b[160]) < 65:
-                continue
-            xs = [x for x in range(320) if abs(a[x]-b[x]) >= 65]
-            spans = {(16, 288), (xs[0], xs[-1]-xs[0]+1)}
-            for left, width in spans:
-                if width < 140:
-                    continue
-                centers = [left+int((i+.5)*width/18) for i in range(18)]
-                diff = [a[x]-b[x] for x in centers]
-                good = sum(abs(v) >= 65 for v in diff)
-                best = max(best, good)
-                if good != 18:
-                    continue
-                word = int("".join("1" if v > 0 else "0" for v in diff), 2)
-                if word >> 10 != tag:
-                    word ^= (1 << 18)-1
-                if word >> 10 == tag and word % 1024 < 600:
-                    hits.setdefault(word % 1024, set()).add(y)
+    for y in range(2, 165, 3):
+        a = pixels[y*320:(y+1)*320]
+        b = pixels[(y+15)*320:(y+16)*320]
+        xs = [x for x in range(320) if abs(a[x]-b[x]) >= 75]
+        if len(xs) < 90:
+            continue
+        left, width = xs[0], xs[-1]-xs[0]+1
+        diff = [a[x]-b[x] for x in (left+int((i+.5)*width/24) for i in range(24))]
+        bits = "".join("1" if v > 0 else "0" for v in diff)
+        if bits[0] == "1":
+            bits = bits.translate(str.maketrans("01", "10"))
+        patterns[(left, width, bits)] += 1
+        tick = int(bits[8:18], 2)
+        if min(map(abs, diff)) >= 60 and tick < 600 and bits == marker(tick):
+            hits.setdefault(tick, set()).add(y)
     if len(hits) == 1 and len(next(iter(hits.values()))) >= 3:
         return next(iter(hits))/5
-    raise ValueError(f"Bildmarke unklar, Kontrastfelder={best}/18, Kandidaten={len(hits)}")
+    raise ValueError(f"Kennung={tag:08b}, Muster(x,Breite,Bits)={patterns.most_common(2)}, Treffer={len(hits)}")
 
 
 def sv(cmd):
@@ -152,7 +152,7 @@ def run(path):
         raise RuntimeError("PLAY abgelehnt")
     failed = []
     try:
-        print("MP0 START", sample(12)[1], flush=True)
+        print("MP0 START", sample(6)[1], flush=True)
         for name in ("Normal", "Pause", "Play", "Right", "Left", "Right",
                      "Right", "FastFwd", "Play", "FastRew", "Play"):
             idle()
@@ -201,6 +201,10 @@ def selftest(path):
             "-vf", "scale=256:144,pad=320:180:32:18,drawbox=y=88:w=320:h=92:color=black:t=fill",
             "-frames:v", "1", "-f", "mjpeg", "-"], input=jpg)
         assert decode(masked) == sec
+        zoom = sp.check_output(["ffmpeg", "-v", "error", "-i", "pipe:0",
+            "-vf", "crop=720:480:140:30,scale=320:180",
+            "-frames:v", "1", "-f", "mjpeg", "-"], input=jpg)
+        assert decode(zoom) == sec
 
     blank = sp.check_output(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
                              "color=black:s=320x180", "-frames:v", "1", "-f", "mjpeg", "-"])
