@@ -73,6 +73,7 @@ struct StillImage;
 struct PlaylistEntry {
     std::string title; ///< Display label; defaults to the basename of @c uri
     std::string uri;   ///< Absolute path or URL to open
+    uint64_t serviceId{0};
 };
 
 /// True for a file-browser media extension or a URL scheme (file, http(s), ftp); case-insensitive.
@@ -109,7 +110,9 @@ auto RequestBrowserReopen() -> void;
 /// survives into the browser cursor), at its bookmarked position if it has one. @p folder, when given, holds
 /// the browser folder's files of @p origin's kind (audio or pictures), played as a playlist from @p origin.
 /// Refused without a ready vaapivideo primary device. Wraps cControl::Launch(); does not block.
-[[nodiscard]] auto StartPlayback(PlaylistEntry origin, std::vector<PlaylistEntry> folder = {}) -> StartPlaybackResult;
+[[nodiscard]] auto StartPlayback(PlaylistEntry origin, std::vector<PlaylistEntry> folder = {},
+                                 bool *busy = nullptr) -> StartPlaybackResult;
+bool HandleMediaplayerService(std::string_view name, void *data);
 
 /// Consume a pending RequestBrowserReopen(): true (and clear it) if one was set, else false.
 [[nodiscard]] auto TakeBrowserReopen() noexcept -> bool;
@@ -177,7 +180,7 @@ class cVaapiMediaSource final : public IMediaSource {
     // === OPEN AND CLOSE ===
     // ========================================================================
     auto Close() noexcept -> void;                         ///< Idempotent; releases AVFormatContext
-    [[nodiscard]] auto Open(std::string_view uri) -> bool; ///< avformat_open_input + stream selection + extradata copy
+    [[nodiscard]] auto Open(std::string_view uri, uint64_t requestId = 0) -> bool; ///< avformat_open_input + stream selection + extradata copy
 
     // ========================================================================
     // === IMediaSource OVERRIDES ===
@@ -269,6 +272,7 @@ class cVaapiMediaSource final : public IMediaSource {
     // === INPUT ===
     // ========================================================================
     int coverStreamIndex{-1}; ///< formatCtx->streams index of the cover art (attached picture); -1 = none
+    uint64_t localRequest{0};
     bool eofReached{false};   ///< Latched when av_read_frame() returns AVERROR_EOF; cleared by Seek()
     std::unique_ptr<AVFormatContext, FreeAVFormatContext> formatCtx; ///< Open input; null until Open() succeeds
     std::atomic<bool> *interruptFlag{nullptr}; ///< Non-owning; seek/next signal polled by the interrupt_callback.
@@ -441,6 +445,8 @@ class cVaapiPlayer final : public cPlayer, public cThread {
         return playMode.load(std::memory_order_acquire) == PlayMode::Pause;
     }
     /// True when the user selected an .m3u playlist.
+    [[nodiscard]] auto SessionId() const noexcept -> uint64_t { return sessionId; }
+    void PublishSession();
     [[nodiscard]] auto IsPlaylistOrigin() const noexcept -> bool { return originIsPlaylist; }
     /// True while the slideshow steps through the pictures; safe from any thread.
     [[nodiscard]] auto IsSlideshowRunning() const noexcept -> bool {
@@ -647,6 +653,7 @@ class cVaapiPlayer final : public cPlayer, public cThread {
     int lastStepDirection{1}; ///< Demux thread: direction of the last advance (+1/-1), for skipping a failed picture
     /// Index of the entry taking commands (IsEntryOpen()); SIZE_MAX while one opens, its resume seek included.
     std::atomic<size_t> openEntryIndex{SIZE_MAX};
+    const uint64_t sessionId;
     const bool originIsPlaylist;         ///< IsPlaylistOrigin()
     const std::string originUri;         ///< What the user selected (file / .m3u path / URL)
     std::vector<PlaylistEntry> playlist; ///< One entry for a single file/URL; the rows of an .m3u or a folder
@@ -766,6 +773,8 @@ class cVaapiControl final : public cControl {
     /// Delegating ctor: hands the one typed pointer to cControl (as cPlayer*) and to @c player, so no
     /// static_cast downcast of cControl::player is needed.
     explicit cVaapiControl(cVaapiPlayer *typedPlayer);
+    uint64_t serviceRequest{0};
+    bool serviceFinished{false};
 
     // ========================================================================
     // === REPLAY ANNOUNCEMENT ===
