@@ -1,6 +1,34 @@
 # Mediaplayer service roadmap
 
-Discussion draft for vaapivideo 1.12.0. No new service is implemented yet.
+Fork implementation for vaapivideo 1.12.0. The ABI remains a proposal for upstream review.
+
+## MP.2 provider candidate
+
+[Build 19](https://github.com/hotzenplotz5/vdr-plugin-vaapivideo/actions/runs/50870127070)
+passed the contract job and strict Resolute builds with VDR 2.8.3 and 2.8.4
+at [435a6e2](https://github.com/hotzenplotz5/vdr-plugin-vaapivideo/commit/435a6e2e262f08d4f2e1f6995e48e72e20142f6e).
+These are raw build artifacts. Preserve the yaVDR packaging adaptations
+before installing on a test host.
+
+The [session registry](../src/mediaplayer-session.h) is tested directly in
+[the concurrency test](../tests/mediaplayer-session.cpp). The dispatcher in
+[mediaplayer.cpp](../src/mediaplayer.cpp) allows live transfer control and
+checks for an occupied replay again before launch. The two checks cannot
+make the VDR check and launch atomic against independent concurrent launches.
+Only service-originated controls suppress the provider's browser.
+
+The caller authorizes the path. On Linux the worker pins a regular file
+using O_PATH and hands its /proc/self/fd path to FFmpeg with file-only
+protocols and a limited container list (Matroska/WebM, MOV/MP4 family,
+AVI, MPEG and MPEG-TS). Open failures can arrive after acceptance.
+The player reports position from GetIndex. Playing requires the display
+first-picture flag after stream reset. The last terminal snapshot is
+published after player destruction.
+
+Hardware gate still open. Use a native caller to check live transfer,
+busy replay, first presentation, pause/resume, EOF, user stop, failed
+open, stale IDs, return focus and the unchanged browser and SVDRP flows.
+The MP.0 SVDRP results below predate the native service.
 
 ## Decision for the maintainer
 
