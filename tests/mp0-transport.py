@@ -61,16 +61,17 @@ def decode(jpeg):
         xs = [x for x in range(320) if abs(a[x]-b[x]) >= 75]
         if len(xs) < 90:
             continue
-        left, width = xs[0], xs[-1]-xs[0]+1
-        diff = [a[x]-b[x] for x in (left+int((i+.5)*width/24) for i in range(24))]
-        bits = "".join("1" if v > 0 else "0" for v in diff)
-        if bits[0] == "1":
-            bits = bits.translate(str.maketrans("01", "10"))
-        patterns[(left, width, bits)] += 1
-        tick = int(bits[8:18], 2)
-        if min(map(abs, diff)) >= 60 and tick < 600 and bits == marker(tick):
-            hits.setdefault(tick, set()).add(y)
-    if len(hits) == 1 and len(next(iter(hits.values()))) >= 3:
+        for left, width in {(64, 192), (xs[0], xs[-1]-xs[0]+1)}:
+            diff = [a[x]-b[x] for x in (left+int((i+.5)*width/24) for i in range(24))]
+            bits = "".join("1" if v > 0 else "0" for v in diff)
+            if bits[0] == "1":
+                bits = bits.translate(str.maketrans("01", "10"))
+            patterns[(left, width, bits)] += 1
+            tick = int(bits[8:18], 2)
+            if min(map(abs, diff)) >= 60 and tick < 600 and bits == marker(tick):
+                hits.setdefault(tick, set()).add(y)
+    hits = {k: v for k, v in hits.items() if len(v) >= 3}
+    if len(hits) == 1:
         return next(iter(hits))/5
     raise ValueError(f"Kennung={tag:08b}, Muster(x,Breite,Bits)={patterns.most_common(2)}, Treffer={len(hits)}")
 
@@ -104,12 +105,32 @@ def idle():
             raise RuntimeError("Aufnahme aktiv oder Timerstatus unklar")
 
 
-def image():
-    code, lines = sv(grab)
+def image(request=None):
+    code, lines = sv(request or grab)
     if code != 216:
         raise RuntimeError(f"GRAB {code}")
     return base64.b64decode(b"".join(x for x in lines if re.fullmatch(rb"[A-Za-z0-9+/]+=*", x)),
                             validate=True)
+
+
+def diagnose():
+    # Only aggregate measurements leave the process.
+    for request in (grab, "GRAB .pnm 90 320 180", "GRAB .jpg 95 640 360"):
+        try:
+            frame = image(request)
+            rgb = sp.check_output(["ffmpeg", "-v", "error", "-i", "pipe:0",
+                "-vf", "scale=320:180", "-frames:v", "1", "-f", "rawvideo",
+                "-pix_fmt", "rgb24", "-"], input=frame, timeout=4)
+            color = sum(abs(r-g)+abs(b-g)>24 for r,g,b in zip(rgb[::3],rgb[1::3],rgb[2::3]))
+            v = rgb[1::3]
+            core = [y*320+x for y in range(145) for x in range(68,252,4)]
+            def match(d):
+                return round(100*sum(abs(v[i]-v[i+d*320])>100 for i in core)/len(core))
+            print(request, "Farbanteil=%d%%" % (100*color/57600),
+                  "Bandkontrast(10,15,20,30)=", [match(d) for d in (10,15,20,30)])
+            print("Zeitmarke", decode(frame))
+        except Exception as err:
+            print(request, str(err)[:200])
 
 
 def sample(wait=1.2):
@@ -152,7 +173,16 @@ def run(path):
         raise RuntimeError("PLAY abgelehnt")
     failed = []
     try:
-        print("MP0 START", sample(6)[1], flush=True)
+        global grab
+        for grab in ("GRAB .jpg 90 320 180", "GRAB .pnm 90 320 180", "GRAB .jpg 95 640 360"):
+            try:
+                first = sample(4)
+                print("MP0 START", first[1], grab, flush=True)
+                break
+            except (ValueError, RuntimeError, sp.CalledProcessError) as err:
+                print(grab, err)
+        else:
+            raise RuntimeError("Kein Messweg erkannt")
         for name in ("Normal", "Pause", "Play", "Right", "Left", "Right",
                      "Right", "FastFwd", "Play", "FastRew", "Play"):
             idle()
@@ -172,11 +202,12 @@ def run(path):
                 if name in ("Pause", "Play", "Normal"):
                     break
     except Exception:
+        diagnose()
         try:
             log = sp.check_output(["journalctl", "-u", "vdr", "--since", "@"+str(since),
                                    "--no-pager", "-o", "cat"], text=True, errors="replace", timeout=5)
-            events = [line for line in log.splitlines() if str(path) in line and "mediaplayer:" in line]
-            print("\n".join(events[-5:]) or "Kein Dateieintrag im VDR-Journal")
+            events = [line for line in log.splitlines() if re.search(r"vaapivideo.*(opened|fail|error|decoder|EOF|stopped|frame|format|skip)|switching to channel|replay.*thread", line, re.I) and "://" not in line]
+            print("\n".join(events[-20:]) or "Kein Dateieintrag im VDR-Journal")
         except (OSError, sp.SubprocessError):
             print("Journal nicht verfügbar")
         raise
@@ -205,6 +236,10 @@ def selftest(path):
             "-vf", "crop=720:480:140:30,scale=320:180",
             "-frames:v", "1", "-f", "mjpeg", "-"], input=jpg)
         assert decode(zoom) == sec
+        sides = sp.check_output(["ffmpeg", "-v", "error", "-i", "pipe:0",
+            "-vf", "scale=320:180,drawbox=x=26:y=0:w=12:h=80:color=white:t=fill,drawbox=x=290:y=0:w=12:h=80:color=white:t=fill",
+            "-frames:v", "1", "-f", "image2pipe", "-vcodec", "ppm", "-"], input=jpg)
+        assert decode(sides) == sec
 
     blank = sp.check_output(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
                              "color=black:s=320x180", "-frames:v", "1", "-f", "mjpeg", "-"])
