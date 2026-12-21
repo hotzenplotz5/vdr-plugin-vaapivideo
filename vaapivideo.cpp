@@ -1203,7 +1203,7 @@ auto cVaapiVideoPlugin::Service(const char *serviceId, void *data) -> bool {
         return true;
     }
 
-    return false; // unknown ID -- VDR will try other plugins
+    return HandleMediaplayerService(serviceId, data);
 }
 
 auto cVaapiVideoPlugin::SetupMenu() -> cMenuSetupPage * { return new cMenuSetupVaapi(); }
