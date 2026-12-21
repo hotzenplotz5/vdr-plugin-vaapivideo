@@ -176,7 +176,7 @@ def run(path):
         global grab
         for grab in ("GRAB .jpg 90 320 180", "GRAB .pnm 90 320 180", "GRAB .jpg 95 640 360"):
             try:
-                first = sample(4)
+                first = sample(8)  # Allow a late OSD timeout across three capture formats.
                 print("MP0 START", first[1], grab, flush=True)
                 break
             except (ValueError, RuntimeError, sp.CalledProcessError) as err:
