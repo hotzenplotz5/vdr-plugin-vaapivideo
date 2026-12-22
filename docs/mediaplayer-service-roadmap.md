@@ -2,6 +2,12 @@
 
 Fork implementation for vaapivideo 1.12.0. The ABI remains a proposal for upstream review.
 
+## Upstream convergence (2026-12-22)
+
+Upstream [c404a34](https://github.com/dnehring7/vdr-plugin-vaapivideo/tree/c404a34bfd82687a55238185f4e266d6cb64fdbc) implements the player-neutral MediaPlayer-Control-v1.0 and MediaPlayer-Event-v1.0 services (4480-byte ABI). Prefer this official contract for SuiteOSD; the two VaapiVideo-Mediaplayer* draft IDs below are historical, not the target consumer contract.
+
+Retain MP.0 transport and presentation tests. Adapt native caller tests to the official ABI, including asynchronous acceptance, session changes, event delivery, missing/corrupt input, first picture, return focus and existing replay ownership. Idle alone does not distinguish EOF, stop and failed open. Do not invent terminal outcomes in the consumer. Verify these cases on hardware before proposing upstream extensions. Preserve downstream packaging and unrelated playback changes. No provider merge or package build has yet been verified.
+
 ## MP.2 provider candidate
 
 [Build 19](https://github.com/hotzenplotz5/vdr-plugin-vaapivideo/actions/runs/50870127070)
