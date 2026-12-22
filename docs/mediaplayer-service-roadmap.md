@@ -143,3 +143,37 @@ inputs. Do not infer format support from the filename or a 900 reply.
 
 No changes to live TV, timers, recording paths or IPTV channel handling.
 Direct playback does not import, transcode, rename or delete the source.
+
+## 2026-12-22: Upstream API hardware validation
+
+The official MediaPlayer-Control-v1.0 and
+MediaPlayer-Event-v1.0 interfaces replace the experimental
+provider implementation.
+
+Hardware validation on yaVDR / VDR 2.8.4 / Intel UHD 770:
+
+- [x] Service discovery and 4480-byte ABI
+- [x] Invalid structure size rejection
+- [x] Status queries
+- [x] H.264/AAC playback
+- [x] Pause and resume
+- [x] Absolute seek
+- [x] Explicit stop
+- [x] Event delivery
+- [x] 24-bit FLAC playback
+- [x] Natural EOF
+- [x] returnPlugin callback
+- [ ] SuiteOSD consumer integration
+- [ ] Playlist and network stream validation
+- [ ] Physical HDMI output validation
+- [ ] Updated CI coverage for the official API
+
+The previous experimental service headers and standalone
+contract tests are retained for historical reference.
+Their results do not validate the official upstream API.
+
+Runtime test source:
+tests/mediaplayer-upstream-runtime.cpp
+
+Hardware evidence:
+docs/testing/mediaplayer-upstream-20261222.md
