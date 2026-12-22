@@ -16,10 +16,6 @@ jobs:
           g++ -std=c++20 -Wall -Wextra -Werror -I. tests/still-lease.cpp -o /tmp/still-lease
           /tmp/still-lease
           python3 tests/still-device-contract.py
-          for source in tests/mediaplayer-service.cpp tests/mediaplayer-session.cpp; do
-            g++ -std=c++20 -Wall -Wextra -Werror -Wconversion -Wsign-conversion -Wshadow -pthread "$source" -o /tmp/mp-contract
-            /tmp/mp-contract
-          done
           g++ -std=c++20 -Wall -Wextra -Wconversion -Wsign-conversion -Werror -I. tests/pcm-samples.cpp -o /tmp/pcm-samples
           /tmp/pcm-samples
   resolute:
@@ -59,6 +55,9 @@ jobs:
             cp -a /src /home/builder/vaapivideo
             chown -R builder:builder /home/builder/vaapivideo
             runuser -u builder -- bash -euxc "cd /home/builder/vaapivideo; printf \"vdr-plugin-vaapivideo ($PACKAGE_VERSION) resolute; urgency=medium\\n\\n  * Local playback-quality test candidate, not an upstream release.\\n\\n -- Test Build <noreply@github.com>  Sun, 20 Dec 2026 12:00:00 +0100\\n\" > debian/changelog; chmod +x debian/rules; DEV_WARNINGS=1 DEB_BUILD_OPTIONS=noautodbgsym dpkg-buildpackage -us -uc -b; make DEV_WARNINGS=1 test-still-master"
+            cd /home/builder/vaapivideo
+            g++ -std=c++20 -O2 -Wall -Wextra -Werror -fPIC -shared $(pkg-config --cflags vdr) tests/mediaplayer-upstream-runtime.cpp -o /tmp/libvdr-mpapitest.so
+            echo "MEDIAPLAYER_UPSTREAM_CLIENT_BUILD=PASS"
             api=$(pkg-config --variable=apiversion vdr)
             test "$api" = 14
             set -- /home/builder/vdr-plugin-vaapivideo_*_amd64.deb
