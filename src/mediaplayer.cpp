@@ -762,6 +762,9 @@ auto StartPlayback(PlaylistEntry origin, std::vector<PlaylistEntry> folder, cons
         // By spelling: two links to one file are two rows.
         if (const auto it = std::ranges::find(entries, origin.uri, &PlaylistEntry::uri); it != entries.end()) {
             startIndex = static_cast<size_t>(it - entries.begin());
+            if (!origin.title.empty()) {
+                it->title = origin.title;
+            }
         }
         const std::string originKey = NormalizeBookmarkUri(origin.uri);
         for (const MediaBookmark &bm : bookmarks) {
@@ -876,7 +879,10 @@ auto FillServiceState(MediaPlayerServiceV1 &out) -> void {
 [[nodiscard]] auto StartRemotePlayback(const MediaPlayerServiceV1 &request) -> MediaPlayerResult {
     const std::string_view uri = ServiceText(request.uri);
     const std::string_view returnTo = ServiceText(request.returnPlugin);
-    if (uri.empty() || uri.size() == request.uri.size() || returnTo.size() == request.returnPlugin.size()) {
+    const std::string_view title = ServiceText(request.title);
+    if (uri.empty() || uri.size() == request.uri.size() ||
+        returnTo.size() == request.returnPlugin.size() ||
+        title.size() == request.title.size()) {
         return MediaPlayerResult::Invalid; // no URI, or a field without its NUL
     }
     const char *returnPlugin = nullptr;
@@ -887,7 +893,10 @@ auto FillServiceState(MediaPlayerServiceV1 &out) -> void {
         }
         returnPlugin = plugin->Name(); // not the caller's buffer: cRemote::CallPlugin() keeps the pointer
     }
-    const StartPlaybackResult started = StartPlayback(PlaylistEntry{.title = Basename(uri), .uri = std::string{uri}},
+    const StartPlaybackResult started = StartPlayback(
+        PlaylistEntry{
+            .title = title.empty() ? Basename(uri) : std::string{title},
+            .uri = std::string{uri}},
                                                       ListFolderOfKind(std::string{uri}), returnPlugin,
                                                       /*deferLaunch=*/true);
     return started == StartPlaybackResult::Started ? MediaPlayerResult::Ok : MediaPlayerResult::Failed;
