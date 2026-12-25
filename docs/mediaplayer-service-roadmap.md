@@ -177,3 +177,22 @@ tests/mediaplayer-upstream-runtime.cpp
 
 Hardware evidence:
 docs/testing/mediaplayer-upstream-20261222.md
+
+## Optional bookmark notification (MP.7d)
+
+MediaPlayer-Bookmark-v1.0 is a VDR service broadcast for a single local video.
+It reports the bookmark decision already made by BuildBookmark at teardown.
+No periodic query, new database, pathname, title or player-control ABI change.
+Consumers must check the 16-byte size and correlate the nonzero session
+with a previously acquired local file and current user context.
+Position zero means no resume point, not necessarily EOF. Duration zero
+means unknown. This is not a disk-write acknowledgement.
+
+Delivery is best effort on the main thread, outside teardown locks.
+At most eight pending decisions survive until the next hook. An earlier
+Idle notification is possible and shutdown may prevent delivery.
+A receiver must copy the payload synchronously and never modify it.
+This local producer event is not an HTTP SSE message.
+
+Standalone contract test: compile tests/mediaplayer-bookmark.cpp with
+C++20 and pthread. Full plugin build and hardware acceptance pending.

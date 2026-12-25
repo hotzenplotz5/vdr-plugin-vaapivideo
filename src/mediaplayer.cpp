@@ -34,6 +34,7 @@
  */
 
 #include "mediaplayer.h"
+#include "mediaplayer-bookmark-queue.h"
 #include "audio.h"
 #include "common.h"
 #include "config.h"
@@ -795,6 +796,11 @@ auto TakeBrowserReopen() noexcept -> bool { return std::exchange(PendingBrowserR
 // ============================================================================
 
 namespace {
+auto BookmarkEvents() -> MediaPlayerBookmarkQueue & {
+    static MediaPlayerBookmarkQueue events;
+    return events;
+}
+
 /// The fields whose change MediaPlayer-Event-v1.0 announces; position ticks are left out.
 struct EventKey {
     uint32_t state{0};         ///< MediaPlayerServiceV1::state
@@ -943,6 +949,9 @@ auto MediaPlayerMainThreadHook() -> void {
     if (const auto launch = std::exchange(PendingLaunch(), {})) {
         launch();
     }
+    BookmarkEvents().Drain([](MediaPlayerBookmarkEventV1 &bookmark) {
+        (void)cPluginManager::CallAllServices(MediaPlayerBookmarkEventV1::Id, &bookmark);
+    });
     MediaPlayerServiceV1 event;
     FillServiceState(event);
     {
@@ -3564,7 +3573,15 @@ cVaapiControl::~cVaapiControl() noexcept {
     // player is still alive. After an .m3u the browser's cursor returns to the playlist, not into its entry's folder.
     // Nothing played (Back during the first open, a failed start): its position 0 would drop the resume point.
     if (player && player->HasPlaybackStarted()) {
-        PersistBookmark(player->BuildBookmark());
+        const auto bookmark = player->BuildBookmark();
+        PersistBookmark(bookmark);
+        if (!bookmark.uri.empty() && bookmark.uri.front() == '/' && !player->IsPlaylistOrigin() &&
+            player->GetPlaylistPosition().second == 1 && player->GetMediaKind() == cVaapiPlayer::MediaKind::Video) {
+            int current = 0;
+            int duration = 0;
+            (void)player->GetIndex(current, duration);
+            BookmarkEvents().Push(MediaPlayerBookmarks::MakeEvent(session, true, bookmark.positionMs, duration));
+        }
         SetLastPlayedUri(player->IsPlaylistOrigin() ? player->GetOriginUri() : player->GetCurrentEntryUri());
     }
     HideReplayBar();
