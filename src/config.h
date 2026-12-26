@@ -580,6 +580,8 @@ struct MediaBookmark {
 
 /// Locked snapshot, most recent first, without empty slots or repeated URIs.
 [[nodiscard]] auto ReadBookmarks() -> std::vector<MediaBookmark>;
+/// Worker-only snapshot with bounded local container metadata read for unknown durations.
+[[nodiscard]] auto ReadBookmarksWithDurations() -> std::vector<MediaBookmark>;
 
 // ============================================================================
 // === PLUGIN CONFIGURATION ===

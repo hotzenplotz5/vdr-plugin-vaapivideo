@@ -43,6 +43,7 @@
 #include <vector>
 
 // POSIX
+#include <vdr/thread.h>
 #include <getopt.h>
 #include <strings.h>
 #include <unistd.h>
@@ -1180,6 +1181,14 @@ auto cVaapiVideoPlugin::Service(const char *serviceId, void *data) -> bool {
             }
         }
         return true;
+    }
+
+    if (std::strcmp(serviceId, MediaplayerBookmarkDurationsService) == 0) {
+        if (!data) return true;
+        uint32_t size = 0;
+        std::memcpy(&size, data, sizeof(size));
+        if (size != sizeof(MediaplayerBookmarksV1) || cThread::IsMainThread() != 0) return false;
+        return CopyMediaplayerBookmarks(data, ReadBookmarksWithDurations());
     }
 
     if (std::strcmp(serviceId, MediaplayerBookmarksService) == 0) {

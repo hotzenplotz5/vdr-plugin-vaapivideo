@@ -125,3 +125,20 @@ statt aus dem Endgrund zu raten verwenden kann.
 Unit-Vertrag: vorhandene URI und Position, unbekannte Dauer, ungültige
 Puffer, nichtlokale/ungültige Einträge, kein Schreibzugriff.
 Reale TV-Abnahme gemeinsam mit SuiteOSD bleibt offen.
+
+### MP7 – Dauer alter nativer Bookmarks ohne Wiedergabestart
+
+TV zeigt nach Installation c728821 die alten Positionen, jedoch ohne
+Balken: das bestehende Setup-Format enthält keine Dauer. Optionaler
+worker-only Service Mediaplayer-BookmarkDurations-v1.0 verwendet
+denselben Snapshot-Puffer und ergänzt fehlende Dauer nur aus dem
+lokalen Container (höchstens fünf vorhandene Bookmarks). Custom AVIO
+liest reguläre lokale Dateien ohne Symlink-Endkomponente, mit 8-MiB-
+Lesebudget, kooperativem 2-s-FFmpeg-Abbruch und deaktiviertem nested
+I/O; keine Netzwerk- oder Playlist-Aufrufe, kein Wiedergabestart.
+Bitrate-Schätzwerte werden nicht als Dauer übernommen. Nur bei
+identischer nativer URI/Position wird die Laufzeit im Speicher ergänzt;
+keine Änderung am Setup-Format, kein SetupStore/Save durch den Service.
+check-bookmark-duration erzeugt eine kurze lokale MKV-Fixture und prüft
+Dauer, Nicht-Medium, FIFO und URL. Ausführung auf yaVDR offen
+(FFmpeg-Entwicklungsbibliotheken hier nicht vorhanden).

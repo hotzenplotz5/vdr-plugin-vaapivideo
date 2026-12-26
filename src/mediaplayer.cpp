@@ -23,6 +23,7 @@
 
 #include "mediaplayer.h"
 #include "mediaplayer-svdrp.h"
+#include "bookmark-duration-probe.h"
 #include "audio.h"
 #include "common.h"
 #include "config.h"
@@ -718,6 +719,26 @@ auto FlushBookmarkSave() -> void {
 auto ReadBookmarks() -> std::vector<MediaBookmark> {
     const cMutexLock lock(&BookmarkMutex());
     return ReadBookmarksLocked();
+}
+
+auto ReadBookmarksWithDurations() -> std::vector<MediaBookmark> {
+    auto snapshot = ReadBookmarks();
+    for (auto &bookmark : snapshot) {
+        if (bookmark.durationMs > 0 || bookmark.positionMs <= 0) continue;
+        const int duration = bookmark_duration::ProbeBookmarkDuration(bookmark.uri);
+        if (duration < bookmark.positionMs) continue;
+        // Only enrich the still-identical native bookmark. No SetupStore/Save,
+        // no position mutation and no mutex held during container I/O.
+        const cMutexLock lock(&BookmarkMutex());
+        for (auto &current : vaapiConfig.bookmarks) {
+            if (current.uri == bookmark.uri && current.positionMs == bookmark.positionMs) {
+                if (current.durationMs <= 0) current.durationMs = duration;
+                bookmark.durationMs = current.durationMs;
+                break;
+            }
+        }
+    }
+    return snapshot;
 }
 
 // ============================================================================

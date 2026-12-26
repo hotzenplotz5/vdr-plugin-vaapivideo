@@ -48,7 +48,7 @@ REQUIRED_LIBS = alsa libavcodec libavfilter libavformat libavutil libdrm libswre
 ifneq ($(MAKECMDGOALS),check-migration)
 REQUIRED_CFLAGS := $(shell $(PKG_CONFIG) --cflags $(REQUIRED_LIBS))
 ifneq ($(.SHELLSTATUS),0)
-ifeq ($(filter clean dist docs check-docs-defaults indent i18n check-migration,$(MAKECMDGOALS)),)
+ifeq ($(filter clean dist docs check-docs-defaults indent i18n check-migration check-bookmark-duration,$(MAKECMDGOALS)),)
 $(error pkg-config: required libraries missing (needs $(REQUIRED_LIBS)))
 endif
 endif
@@ -311,3 +311,13 @@ check-still-master:
 	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
 	  $(CXX) $(CXXFLAGS) -ffunction-sections -fdata-sections tests/still-master.cpp \
 	    src/image.cpp src/filter.cpp -Wl,--gc-sections $(LDLIBS) -o "$$tmp/master" && "$$tmp/master"
+
+# Local header-only duration probe; no VDR or hardware needed.
+.PHONY: check-bookmark-duration
+check-bookmark-duration:
+	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	  ffmpeg -loglevel error -nostdin -f lavfi -i color=size=32x32:rate=10 -t 2 -c:v ffv1 "$$tmp/video.mkv" && \
+	  printf 'not media\n' > "$$tmp/bad.mkv" && mkfifo "$$tmp/fifo" && \
+	  $(CXX) -std=c++20 -Wall -Wextra -Werror -I. $$(pkg-config --cflags libavformat libavutil) \
+	    tests/bookmark-duration.cpp -o "$$tmp/test" $$(pkg-config --libs libavformat libavutil) && \
+	  "$$tmp/test" "$$tmp/video.mkv" "$$tmp/bad.mkv" "$$tmp/fifo"
