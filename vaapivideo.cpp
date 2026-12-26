@@ -20,6 +20,7 @@
 #include "src/config.h"
 #include "src/device.h"
 #include "src/hyperion.h"
+#include "src/lpcm-output-service.h"
 #include "src/mediaplayer.h"
 #include "src/osd.h"
 
@@ -1150,6 +1151,32 @@ auto cVaapiVideoPlugin::Service(const char *serviceId, void *data) -> bool {
     if (strcmp(serviceId, "VaapiVideo-FirstPicture-v1.0") == 0) {
         if (data != nullptr) {
             *static_cast<uint64_t *>(data) = vaapiDevice ? vaapiDevice->GetFirstPicture() : 0;
+        }
+        return true;
+    }
+
+    if (std::strcmp(serviceId, VDR_LPCM24_SERVICE) == 0) {
+        if (data != nullptr) {
+            auto &request = *static_cast<VdrLpcm24_v1_0 *>(data);
+            if (request.size == sizeof(request)) {
+                request.accepted = vaapiDevice != nullptr &&
+                                   request.device == vaapiDevice &&
+                                   vaapiDevice->IsPrimaryDevice() &&
+                                   vaapiDevice->IsHardwareReady();
+            }
+        }
+        return true;
+    }
+
+    if (std::strcmp(serviceId, "VaapiVideo-Still-v1.0") == 0) {
+        if (data != nullptr) {
+            auto &request = *static_cast<VaapiStillRequest_v1_0 *>(data);
+            if (request.size == sizeof(request)) {
+                request.accepted = false;
+                if (vaapiDevice) {
+                    vaapiDevice->ExternalStill(request);
+                }
+            }
         }
         return true;
     }

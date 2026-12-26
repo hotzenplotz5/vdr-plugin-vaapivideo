@@ -45,10 +45,12 @@ APIVERSION = $(call PKGCFG,apiversion)
 REQUIRED_LIBS = alsa libavcodec libavfilter libavformat libavutil libdrm libswresample libva-drm
 
 # pkg-config fails and names a missing package; goals that never compile skip the verdict.
+ifneq ($(MAKECMDGOALS),check-migration)
 REQUIRED_CFLAGS := $(shell $(PKG_CONFIG) --cflags $(REQUIRED_LIBS))
 ifneq ($(.SHELLSTATUS),0)
-ifeq ($(filter clean dist docs check-docs-defaults indent i18n,$(MAKECMDGOALS)),)
+ifeq ($(filter clean dist docs check-docs-defaults indent i18n check-migration,$(MAKECMDGOALS)),)
 $(error pkg-config: required libraries missing (needs $(REQUIRED_LIBS)))
+endif
 endif
 endif
 
@@ -222,7 +224,7 @@ indent:
 clean:
 	@-rm -f $(OBJECTS) $(SOFILE) $(PROBE_BIN) $(BUILD_FLAGS)
 	@-rm -f *.so *.tgz core* *~ src/*~
-	@-rm -rf docs .lint
+	@-rm -rf docs/html .lint
 	@-rm -f $(PODIR)/*.mo $(PODIR)/*.pot
 
 install: install-lib install-i18n
@@ -292,3 +294,18 @@ lint:
 	@mkdir -p $(dir $@)
 	@clang-tidy $< --quiet -- $(CLANG_CXXFLAGS)
 	@touch $@
+
+# Focused migration contracts, independent of VDR and the output hardware.
+.PHONY: check-migration check-still-master
+check-migration:
+	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	  $(CXX) -std=c++20 -Wall -Wextra -Werror -I. tests/pcm-samples.cpp -o "$$tmp/pcm" && \
+	  "$$tmp/pcm" && \
+	  $(CXX) -std=c++20 -Wall -Wextra -Werror -I. tests/still-lease.cpp -o "$$tmp/lease" && \
+	  "$$tmp/lease" && python3 tests/still-device-contract.py
+
+# Actual FFmpeg master conversion (VDR headers / zscale required, no hardware).
+check-still-master:
+	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	  $(CXX) $(CXXFLAGS) -ffunction-sections -fdata-sections tests/still-master.cpp \
+	    src/image.cpp src/filter.cpp -Wl,--gc-sections $(LDLIBS) -o "$$tmp/master" && "$$tmp/master"

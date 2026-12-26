@@ -17,3 +17,6 @@ override_dh_auto_install:
 	dh_auto_install
 	install -Dpm 755 vaapivideo-probe \
 	  debian/vdr-plugin-vaapivideo/usr/bin/vaapivideo-probe
+
+override_dh_auto_test:
+	$(MAKE) check-migration

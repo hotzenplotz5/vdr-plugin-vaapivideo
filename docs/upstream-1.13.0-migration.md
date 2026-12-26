@@ -1,0 +1,50 @@
+# Migration des Forks auf vaapivideo 1.13.0
+
+Basis: v1.13.0 (61cdbec). Verglichen: work/mediaplayer-service (ef967c2), enthält main.
+Gemeinsamer Stand mit Upstream: v1.12.0. "Upstream" heißt: kein eigenes Code-Delta
+mehr gegenüber v1.12.0; das Verhalten wurde nicht Zeile für Zeile neu bewertet.
+
+| Commit | Funktion | Klassifikation | Entscheidung |
+|---|---|---|---|
+| 7aa4c5e, 86efce5, 01e7e16 | ZapCache-Splicing, nur Primärausgabe | upstream enthalten; Abnahme | nicht portiert |
+| d260851, 79e24f5 | Frame-Generation für Live-Vorschau | upstream als VaapiVideo-FirstPicture-v1.0 (gleiches Format) | Alias FrameState nicht portiert; SuiteOSD angepasst |
+| c1e5217, 229aa84, c4f96b7, 253f464, 046fce1 | HDR-Still-Service VaapiVideo-Still-v1.0 | weiterhin erforderlich (vdr-plugin-image-nex); Abnahme | portiert |
+| fb73f86, a35d35a, 88f954e, 09dd017, 2f8c24c, 081d801 | breite PCM-Aushandlung, HDMI-Tiefen, CI/Test | upstream bzw. ersetzt; Abnahme | nicht portiert |
+| 1cc95a8 | DVD-LPCM 24 Bit gemischt, VDR-Lpcm24-v1.0 | weiterhin erforderlich (vdr-plugin-mp3); Abnahme | portiert |
+| edc85c2 | Neuaushandlung bei spätem HDMI-ELD | upstream bzw. ersetzt; Abnahme | nicht portiert |
+| ad3d9d6 | DRM-Modus nach Konsolenübernahme | durch Upstream-Architektur ersetzt; Abnahme | nicht portiert |
+| 7a296a3 | CI Playback-Quality | nicht erforderlich | nicht portiert |
+| b9d491c, cbcfad3, d0cd805, 9eec948, ff129aa, 2328814, b5b202a, e954900 | MP.0 Messskripte/Vorschlag | nicht erforderlich | nicht portiert |
+| b6e1c38, 371fdfe, 3d99ecf, f88a60d, 1da5878, 2d52d56, 104af30, 9b39a42, e0b63a2, 435a6e2, 5d642ea | MP.1/MP.2 eigene Start/Status-API | durch Mediaplayer-Control/Event ersetzt | nicht portiert |
+| 1fd7353, c755dd2, 4261701 | Umstieg auf MediaPlayer-API 1.12, CI | durch 1.13.0 ersetzt | nicht portiert |
+| 7388721 | Titelübergabe | upstream (Feld label) | nicht portiert |
+| ef967c2 | Bookmark-Service | upstream (endReason, endPositionMs, session) | nicht portiert |
+| 85f6377 | AGENTS.md | weiterhin erforderlich | übernommen |
+
+FLAC läuft über den Upstream-Mediaplayer, kein eigenes Delta; praktische Abnahme offen.
+
+## Offene Abnahme auf yaVDR (VDR 2.8.4)
+
+Build dieses Branches; HDR-Foto (image-nex); 24-Bit-Ausgabe (mp3); FLAC; Zapping-Vorschau;
+Fortsetzen/Stop/Ende mit SuiteOSD MP.7f; DRM nach Konsolenwechsel.
+
+## Upstream-Angebote
+
+Kandidaten: DVD-LPCM24 mit VDR-Lpcm24-v1.0 und der HDR-Still-Service. Beide sind
+playerneutral. Nach bestandener Abnahme anbieten; danach kann der Fork entfallen.
+
+
+## Testintegration
+
+- `make check-migration`: PCM, Still-Lease und isolierter Device-Contract; Debian-Pakettest.
+- `make check-still-master`: tatsächliche RGB48/HDR-Konvertierung mit FFmpeg/zscale,
+  VDR-Headern und Upstream-Buildabhängigkeiten. Kein realer Displaynachweis.
+- Die Migrationsroadmap bleibt bei `make clean` erhalten.
+- SuiteOSD bevorzugt FirstPicture und fällt nur bei nicht erkanntem Service auf
+  FrameState zurück. Upstream 61cdbec und Fork ef967c2 haben das gleiche Format.
+- Kein Main-Merge; alte Entwicklungsbranches bleiben unverändert.
+
+Lokaler Vertragsnachweis (26.12.2026): PCM_SAMPLE_WIDTH_VOLUME_GEOMETRY=PASS,
+VAAPIVIDEO_STILL_LEASE=PASS, VAAPIVIDEO_EXTERNAL_STILL_DEVICE_CONTRACT=PASS.
+Vollbuild, still-master (fehlende lokale FFmpeg/VDR-Entwicklungsbibliotheken),
+Paket und reale Hardware bleiben NOT_VERIFIED.

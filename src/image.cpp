@@ -862,6 +862,51 @@ auto AllocateBlackCanvas(int width, int height, AVPixelFormat format) -> std::un
 
 auto CanDecodeStill(AVCodecID codec) -> bool { return FindStillDecoder(codec) != nullptr; }
 
+auto PrepareStillFromRgb48(std::span<const uint8_t> rgb, int width, int height, int stride,
+                            AVColorPrimaries primaries, AVColorTransferCharacteristic transfer)
+    -> std::shared_ptr<const StillImage> {
+    // Limit this borrowed-raster path to the eventual display-sized request.
+    // The existing file decoder's separate 100 MP limit is unchanged.
+    constexpr int kBytesPerPixel = 6;
+    if (width <= 0 || height <= 0 || width > IMAGE_MASTER_WIDTH_MAX || height > IMAGE_MASTER_WIDTH_MAX ||
+        static_cast<int64_t>(width) * height > static_cast<int64_t>(IMAGE_MASTER_WIDTH_MAX) * IMAGE_MASTER_HEIGHT_MAX ||
+        stride < width * kBytesPerPixel || stride > IMAGE_MASTER_WIDTH_MAX * kBytesPerPixel + 64 ||
+        (primaries != AVCOL_PRI_BT2020 && primaries != AVCOL_PRI_SMPTE432) ||
+        (transfer != AVCOL_TRC_SMPTE2084 && transfer != AVCOL_TRC_ARIB_STD_B67)) {
+        return nullptr;
+    }
+    const auto rowBytes = static_cast<size_t>(width * kBytesPerPixel);
+    const auto required = static_cast<size_t>(height - 1) * static_cast<size_t>(stride) + rowBytes;
+    if (rgb.size() < required || !HasZscale()) {
+        return nullptr;
+    }
+    const std::unique_ptr<AVFrame, FreeAVFrame> frame{av_frame_alloc()};
+    const std::unique_ptr<AVCodecParameters, FreeAVCodecParameters> parameters{avcodec_parameters_alloc()};
+    if (!frame || !parameters) {
+        return nullptr;
+    }
+    frame->format = AV_PIX_FMT_RGB48LE;
+    frame->width = width;
+    frame->height = height;
+    frame->colorspace = AVCOL_SPC_RGB;
+    frame->color_range = AVCOL_RANGE_JPEG;
+    frame->color_primaries = primaries;
+    frame->color_trc = transfer;
+    frame->sample_aspect_ratio = AVRational{.num = 1, .den = 1};
+    if (const int ret = av_frame_get_buffer(frame.get(), 32); ret < 0) {
+        esyslog("vaapivideo/image: failed to allocate external RGB48 master input: %s", AvErr(ret).data());
+        return nullptr;
+    }
+    for (int y = 0; y < height; ++y) {
+        std::memcpy(frame->data[0] + static_cast<size_t>(y) * static_cast<size_t>(frame->linesize[0]),
+                    rgb.data() + static_cast<size_t>(y) * static_cast<size_t>(stride), rowBytes);
+    }
+    // No original orientation metadata: the caller has already applied it.
+    parameters->codec_type = AVMEDIA_TYPE_VIDEO;
+    parameters->codec_id = AV_CODEC_ID_RAWVIDEO;
+    return BuildMaster(frame.get(), parameters.get(), "external RGB48 still");
+}
+
 auto LoadStillFromDemuxer(AVFormatContext *formatCtx, std::string_view uri, const std::atomic<bool> *stop,
                           const std::atomic<bool> *interrupt) -> std::shared_ptr<const StillImage> {
     const std::string path{uri};

@@ -16,6 +16,8 @@
 
 // C++ Standard Library
 #include <atomic>
+#include <cstdint>
+#include <span>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -68,6 +70,14 @@ struct StillImage {
 
 /// True if this FFmpeg build can decode @p codec in software; AV1 needs libdav1d or libaom-av1.
 [[nodiscard]] auto CanDecodeStill(AVCodecID codec) -> bool;
+
+/// Prepare an already oriented, cropped square-pixel HDR RGB48LE raster supplied by another native player.
+/// Copies the borrowed raster into a local frame and reuses the ordinary still-master conversion.
+/// CPU-only, no device access; call off the VDR main thread. This is an internal API, not a plugin service.
+/// Accepts explicit BT.2020/P3-D65 PQ/HLG only, with a bounded UHD-size input.
+[[nodiscard]] auto PrepareStillFromRgb48(std::span<const uint8_t> rgb, int width, int height, int stride,
+                                         AVColorPrimaries primaries, AVColorTransferCharacteristic transfer)
+    -> std::shared_ptr<const StillImage>;
 
 /// LoadStillFromUri() on a demuxer already opened to tell a picture from a film: no second fetch, and the probed
 /// packets come from its buffer. @p formatCtx stays the caller's.

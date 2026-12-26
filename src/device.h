@@ -10,6 +10,8 @@
 
 #include "caps.h"
 #include "common.h"
+#include "still-lease.h"
+#include "still-service.h"
 
 // C++ Standard Library
 #include <atomic>
@@ -298,6 +300,8 @@ class cVaapiDevice : public cDevice {
     // Pictures and the audio entry's now-playing screen bypass the decoder: rendered in software, queued like a black
     // frame, and held so the decoder tick can repaint them after a mode change.
     auto ClearStill() -> void; ///< Stop holding the still: it stays on screen until replaced, but is not repainted
+    auto ExternalStill(VaapiStillRequest_v1_0 &request) -> void;
+    auto SetExternalStillMode(bool videoOnly) -> void;
     /// Show @p image (nullptr: none) letterboxed, with @p caption (`'\n'`-separated lines) below it, or centered alone.
     /// Goes out as HDR where the setting and the sink allow, else tone-mapped; a captioned still is SDR. Held until
     /// ClearStill() or ClearForMediaplayer(). False when it never reached the display queue. Not for the main thread:
@@ -511,6 +515,10 @@ class cVaapiDevice : public cDevice {
     mutable cMutex displayModeMutex;
     /// Guards the held still and serializes still renders: no repaint lands over a newer one. Before vaDriverMutex.
     cMutex stillMutex;
+    StillLease externalStillLease; ///< External picture lifetime, under stillMutex
+    bool externalStillHeld{false}; ///< Held master belongs to external gallery
+    bool externalStillQueued{false}; ///< External frame may remain on scanout
+    auto RetireExternalStillLocked() -> void;
 
     // ========================================================================
     // === LIFECYCLE ===

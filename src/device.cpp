@@ -1537,6 +1537,9 @@ auto cVaapiDevice::RequestEosDrain() -> void {
 
 auto cVaapiDevice::ClearStill() -> void {
     const cMutexLock lock(&stillMutex);
+    externalStillLease.Revoke();
+    externalStillHeld = false;
+    externalStillQueued = false;
     stillHeld.store(false, std::memory_order_release);
     stillImage.reset();
     stillCaption.clear();
@@ -1716,6 +1719,9 @@ auto cVaapiDevice::PollHeldStill() -> void {
 
 auto cVaapiDevice::PresentStill(std::shared_ptr<const StillImage> image, std::string caption) -> bool {
     const cMutexLock lock(&stillMutex);
+    externalStillLease.Revoke();
+    externalStillHeld = false;
+    externalStillQueued = false;
     stillImage = std::move(image);
     stillCaption = std::move(caption);
     stillPaintAttempts = 0;
@@ -2364,6 +2370,9 @@ auto cVaapiDevice::TrickSpeed(int Speed, bool Forward) -> void {
 #endif
 
 auto cVaapiDevice::MakePrimaryDevice(bool On) -> void {
+    if (!On) {
+        SetExternalStillMode(false);
+    }
     if (On) {
         rawVolumePending.store(true, std::memory_order_relaxed); // see SetVolumeDevice()
     }
@@ -2804,6 +2813,7 @@ auto cVaapiDevice::SetDigitalAudioDevice(bool On) -> void { HandleAudioTrackChan
     bool armStartTrace = false;
     bool armDisplayTrace = true;
 
+    SetExternalStillMode(false);
     // The incoming stream's hooks re-arm the dolby-entry gate.
     DisarmMode();
     awaitDolbyUntilMs.store(0, std::memory_order_relaxed);
@@ -2912,6 +2922,7 @@ auto cVaapiDevice::SetDigitalAudioDevice(bool On) -> void { HandleAudioTrackChan
         audioPesSeen.store(false, std::memory_order_relaxed);
         ArmStartTrace(switchMs, armDisplayTrace);
     }
+    SetExternalStillMode(PlayMode == pmVideoOnly);
     return true;
 }
 
@@ -3086,6 +3097,7 @@ auto cVaapiDevice::DetachHardware() -> void {
     // Leave "ready" first, so the main-thread OSD/skin readers stop dereferencing the subsystems before they are freed.
     // 1, not 0: a racing AttachHardware() CAS expects 0.
     initState.store(1, std::memory_order_release);
+    SetExternalStillMode(false); // wait for any external presentation before destroying hardware
 
     // While the components are alive: a detach mid-startup would leave milestones armed for a gone stream.
     DisarmStartTrace();
@@ -4043,6 +4055,117 @@ auto cVaapiDevice::SubmitSoftwareFrame(const AVFrame *swFrame, const HdrStreamIn
 }
 
 // ============================================================================
+auto cVaapiDevice::RetireExternalStillLocked() -> void {
+    if (externalStillHeld) {
+        stillHeld.store(false, std::memory_order_release);
+        stillImage.reset();
+        stillCaption.clear();
+        externalStillHeld = false;
+    }
+}
+
+auto cVaapiDevice::SetExternalStillMode(bool videoOnly) -> void {
+    const cMutexLock lock(&stillMutex);
+    externalStillLease.SetVideoOnly(videoOnly);
+    RetireExternalStillLocked();
+    externalStillQueued = false;
+}
+
+auto cVaapiDevice::ExternalStill(VaapiStillRequest_v1_0 &request) -> void {
+    request.accepted = false;
+    if (request.op == VaapiStillOp::Acquire) {
+        request.token = 0;
+        // Only the foreground's CURRENT control can request the video-only
+        // lease. Do not retain or dereference the caller's opaque pointer.
+        if (!cThread::IsMainThread() || request.control == nullptr) {
+            return;
+        }
+        cMutexLock controlLock;
+        if (cControl::Control(controlLock, true) != request.control) {
+            return;
+        }
+        const cMutexLock lock(&stillMutex);
+        if (!IsHardwareReady() || !IsPrimaryDevice(false) || !Replaying() || Transferring() ||
+            (!IsHdrStillAllowed(StreamHdrKind::Hdr10) && !IsHdrStillAllowed(StreamHdrKind::Hlg))) {
+            return;
+        }
+        request.token = externalStillLease.Acquire();
+        request.accepted = request.token != 0;
+        return;
+    }
+    if (request.op == VaapiStillOp::Begin) {
+        const cMutexLock lock(&stillMutex);
+        if (externalStillLease.Begin(request.token, request.sequence)) {
+            RetireExternalStillLocked();
+            request.accepted = true;
+        }
+        return;
+    }
+    if (request.op == VaapiStillOp::Fallback) {
+        const cMutexLock lock(&stillMutex);
+        if (!externalStillLease.Current(request.token, request.sequence)) {
+            return;
+        }
+        RetireExternalStillLocked();
+        request.accepted = !externalStillQueued ||
+                           (IsHardwareReady() && SubmitBlackFrame());
+        if (request.accepted) {
+            externalStillQueued = false;
+        }
+        return;
+    }
+    if (request.op == VaapiStillOp::Release) {
+        const cMutexLock lock(&stillMutex);
+        if (!externalStillLease.Owns(request.token)) {
+            return;
+        }
+        externalStillLease.Revoke();
+        RetireExternalStillLocked();
+        // The last frame may still be on scanout. Before an SDR OSD fallback,
+        // queue SDR black through the existing display path (HDR state too).
+        request.accepted = !externalStillQueued ||
+                           (IsHardwareReady() && SubmitBlackFrame());
+        externalStillQueued = false;
+        return;
+    }
+    if (request.op != VaapiStillOp::Present || request.rgb == nullptr ||
+        (request.primaries != 9 && request.primaries != 12) ||
+        (request.transfer != 16 && request.transfer != 18)) {
+        return;
+    }
+    const auto kind = request.transfer == 16 ? StreamHdrKind::Hdr10 : StreamHdrKind::Hlg;
+    {
+        const cMutexLock lock(&stillMutex);
+        if (!externalStillLease.Current(request.token, request.sequence) ||
+            !IsHardwareReady() || !IsHdrStillAllowed(kind)) {
+            return;
+        }
+    }
+    // CPU-only conversion can finish after a new image or player is selected.
+    // Recheck the lease under stillMutex before touching hardware.
+    auto image = PrepareStillFromRgb48(std::span<const uint8_t>(request.rgb, request.bytes),
+                                       request.width, request.height, request.stride,
+                                       static_cast<AVColorPrimaries>(request.primaries),
+                                       static_cast<AVColorTransferCharacteristic>(request.transfer));
+    const cMutexLock lock(&stillMutex);
+    if (!externalStillLease.Current(request.token, request.sequence) ||
+        !IsHardwareReady() || !IsHdrStillAllowed(kind) || !image) {
+        return;
+    }
+    stillImage = std::move(image);
+    stillCaption.clear();
+    stillPaintAttempts = 0;
+    externalStillHeld = true;
+    stillHeld.store(true, std::memory_order_release);
+    // Even a failed submit may have staged the HDR output state. The caller
+    // must release before falling back, and failure must never leave a retry.
+    externalStillQueued = true;
+    request.accepted = PaintHeldStillLocked();
+    if (!request.accepted) {
+        RetireExternalStillLocked();
+    }
+}
+
 // === STREAM-START TRACE ===
 // ============================================================================
 
