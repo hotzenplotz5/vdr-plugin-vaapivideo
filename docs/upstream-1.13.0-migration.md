@@ -48,3 +48,15 @@ Lokaler Vertragsnachweis (26.12.2026): PCM_SAMPLE_WIDTH_VOLUME_GEOMETRY=PASS,
 VAAPIVIDEO_STILL_LEASE=PASS, VAAPIVIDEO_EXTERNAL_STILL_DEVICE_CONTRACT=PASS.
 Vollbuild, still-master (fehlende lokale FFmpeg/VDR-Entwicklungsbibliotheken),
 Paket und reale Hardware bleiben NOT_VERIFIED.
+
+## QA-Review (26.12.2026, Stand 6271a59)
+
+Claude-Review (geliefert): Sperrreihenfolge Control vor stillMutex, Lease-Widerruf bei PlayMode/Primary/Detach,
+Puffergrenzen des RGB48-Pfads, PCM-Promotion, ABI von VaapiVideo-Still-v1.0 und
+VDR-Lpcm24-v1.0 gegen image-nex und mp3 (deckungsgleich). Kein nachgewiesener Fehler,
+daher keine Codeänderung. `make check-migration` bestanden.
+Integrationsabnahme: tools/yavdr-qa.sh im SuiteOSD-Repository.
+Unabhaengig erneut ausgefuehrt: drei Vertrags-/Unit-Tests via make check-migration PASS.
+Der Claude-Review ist kein unabhaengiger ABI- oder echter Hardware-Nachweis.
+SuiteOSD-QA prueft jetzt Sitzungsquelle, Endgrund und Entry-Fehler ueber MPSTATUS.
+Vollbuild, Still-Master und reale Abnahme bleiben NOT_VERIFIED.
