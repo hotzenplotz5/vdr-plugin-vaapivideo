@@ -74,7 +74,7 @@ public:
     auto IsPrimaryDevice(bool) const -> bool { return primary; }
     auto Replaying() const -> bool { return replay; }
     auto Transferring() const -> bool { return transferring; }
-    auto IsHdrStillOutputAllowed(StreamHdrKind) const -> bool { return hdr; }
+    auto IsHdrStillAllowed(StreamHdrKind) const -> bool { return hdr; }
     auto PaintHeldStillLocked() -> bool { ++paints; return paintOk; }
     auto SubmitBlackFrame() -> bool { ++blacks; return blackOk; }
     auto RetireExternalStillLocked() -> void;

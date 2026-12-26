@@ -12,7 +12,8 @@ Build-Depends: debhelper-compat (= 13),
                libdrm-dev,
                libva-dev,
                libasound2-dev,
-               gettext
+               gettext,
+               python3 <!nocheck>
 Standards-Version: 4.7.4
 Homepage: https://github.com/dnehring7/vdr-plugin-vaapivideo
 Vcs-Git: https://github.com/dnehring7/vdr-plugin-vaapivideo.git
@@ -21,7 +22,7 @@ Rules-Requires-Root: no
 
 Package: vdr-plugin-vaapivideo
 Architecture: amd64
-Depends: ${shlibs:Depends}, ${misc:Depends}, ${vdr:Depends}
+Depends: ${shlibs:Depends}, ${misc:Depends}, ${vdr:Depends}, adduser
 Description: VAAPI video output plugin for VDR
  Hardware-accelerated video output plugin for VDR using VAAPI decode, DRM
  atomic mode-setting, and ALSA audio.
