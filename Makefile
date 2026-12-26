@@ -302,7 +302,9 @@ check-migration:
 	  $(CXX) -std=c++20 -Wall -Wextra -Werror -I. tests/pcm-samples.cpp -o "$$tmp/pcm" && \
 	  "$$tmp/pcm" && \
 	  $(CXX) -std=c++20 -Wall -Wextra -Werror -I. tests/still-lease.cpp -o "$$tmp/lease" && \
-	  "$$tmp/lease" && python3 tests/still-device-contract.py
+	  "$$tmp/lease" && python3 tests/still-device-contract.py && \
+	  $(CXX) -std=c++20 -Wall -Wextra -Werror -I. tests/mediaplayer-svdrp.cpp -o "$$tmp/mctl" && \
+	  "$$tmp/mctl" && sh tests/packaging-groups.sh
 
 # Actual FFmpeg master conversion (VDR headers / zscale required, no hardware).
 check-still-master:

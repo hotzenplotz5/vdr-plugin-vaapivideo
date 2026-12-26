@@ -1368,6 +1368,15 @@ auto cVaapiVideoPlugin::SVDRPCommand(const char *command, const char *option, in
         return cString::sprintf("%s", vaapiDevice->BuildDisplayModeReport().c_str());
     }
 
+    if (strcasecmp(command, "MCTL") == 0) {
+        if (option == nullptr || !QueueMediaSvdrp(option)) {
+            replyCode = 550;
+            return "Invalid MCTL or queue busy; use MCTL <session> <pause|resume|seek|stop> [ms]";
+        }
+        replyCode = 900;
+        return "Media command queued; verify session status";
+    }
+
     if (strcasecmp(command, "PLAY") == 0) {
         if (option == nullptr || *option == '\0') {
             replyCode = 550;
@@ -1480,6 +1489,7 @@ auto cVaapiVideoPlugin::SVDRPHelpPages() -> const char ** {
         "ATTA\n    Re-attach to the DRM/VAAPI hardware and restart all subsystem threads.",
         "CONF\n    Display current configuration settings.",
         "DETA\n    Detach from the DRM/VAAPI hardware, allowing other applications to use the display.",
+        "MCTL <session> <pause|resume|seek|stop> [ms]\n    Queue a session-bound command; seek is relative. Verify state after queuing.",
         *kModeHelp,
         "PLAY <path|URL>\n    Play a local file or folder, an .m3u/.m3u8 playlist, or a URL in the mediaplayer.",
         "STAT\n    Show the device type, decoder state, display resolution and refresh rate.",

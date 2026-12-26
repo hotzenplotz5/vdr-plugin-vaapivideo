@@ -263,6 +263,9 @@ static_assert(sizeof(MediaplayerServiceV1) == 9388 && std::is_standard_layout_v<
 /// and every change of state, kind, entry, session, speed or track (the position is left to Status).
 auto MediaplayerMainHook() -> void;
 
+/// Queue a session-bound SVDRP command; acceptance is not execution.
+auto QueueMediaSvdrp(std::string_view option) -> bool;
+
 /// Serve "Mediaplayer-Control-v1.0": run @p request's command, then fill in the state. Status works on any thread, off
 /// the VDR main thread with MediaplayerMainHook()'s last sample; every other command only on the main thread, as the
 /// replay keys.

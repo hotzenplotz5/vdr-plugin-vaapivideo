@@ -864,6 +864,9 @@ Each command follows `PLUG vaapivideo`, as in `svdrpsend PLUG vaapivideo STAT`.
   channel.
 - `CONF`: show the current configuration.
 - `DETA`: detach from the DRM/VAAPI hardware, releasing it for other applications.
+- `MCTL <session> <pause|resume|seek|stop> [ms]`: queue a command for a nonzero MediaPlayer session.
+  Signed milliseconds are required only for relative seek. 900 means queued, not executed; verify
+  session status. A replaced session is never controlled. No global VDR key injection.
 - `MODE`: list the usable display modes, the active and the default mode, and the current match.
 - `PLAY <path|URL>`: play a file (video, music, picture), a folder, an `.m3u/.m3u8` playlist or a
   URL.

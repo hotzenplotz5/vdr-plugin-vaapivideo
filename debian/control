@@ -22,7 +22,7 @@ Rules-Requires-Root: no
 
 Package: vdr-plugin-vaapivideo
 Architecture: amd64
-Depends: ${shlibs:Depends}, ${misc:Depends}, ${vdr:Depends}
+Depends: ${shlibs:Depends}, ${misc:Depends}, ${vdr:Depends}, adduser
 Description: VAAPI video output plugin for VDR
  Hardware-accelerated video output plugin for VDR using VAAPI decode, DRM
  atomic mode-setting, and ALSA audio.

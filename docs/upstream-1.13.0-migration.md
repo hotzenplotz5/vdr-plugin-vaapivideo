@@ -60,3 +60,27 @@ Unabhaengig erneut ausgefuehrt: drei Vertrags-/Unit-Tests via make check-migrati
 Der Claude-Review ist kein unabhaengiger ABI- oder echter Hardware-Nachweis.
 SuiteOSD-QA prueft jetzt Sitzungsquelle, Endgrund und Entry-Fehler ueber MPSTATUS.
 Vollbuild, Still-Master und reale Abnahme bleiben NOT_VERIFIED.
+
+## MP7-QA-Folgekorrektur (26.12.2026)
+
+yaVDR: Paketbau und Installation von 837084b30b22 erfolgreich, STAT Ready,
+SuiteOSD-Status/Event und Wiedergabestart bestätigt. Nach globalem HITK Pause
+trat eine Sofortaufnahme auf; MediaPlayer endete mit Interrupted (4).
+VDR 2.8.4 vdr.c kann kPause/kPlayPause ohne Control an PauseLiveVideo geben;
+cVaapiControl::ProcessKey selbst verarbeitet kPause/kDown als Player-Pause.
+Der genaue Control-/Menüzustand im Journal ist nicht nachweisbar.
+
+MCTL <session> <pause|resume|seek|stop> [ms] stellt für Automatisierung eine
+sessiongebundene, begrenzte Warteschlange bereit. Ausführung im MainThreadHook
+über die vorhandene Service-Implementierung mit onlySession; bei zwischenzeitlich
+ersetzter Session keine Bedienung. 900 bestätigt nur Annahme der Anfrage,
+nicht Ausführung. Keine Änderung der Service-ABI oder globalen Tastenzuordnung.
+Stop über die API liefert Command (3), Interrupted bleibt unverändert (4).
+
+Beim Wechsel vom yaVDR-Paket entfernte dessen altes Maintainerskript vdr aus
+audio/render. Neuer postinst stellt fehlende Mitgliedschaften in existierenden
+Gerätegruppen bei configure wieder her (idempotent, adduser-Abhängigkeit);
+keine Entfernung von Mitgliedschaften, kein eigener Dienstneustart. Wirksam
+für neu gestarteten VDR-Prozess. Gezielte Parser-/Paketgruppen-Regressionen in
+check-migration zusätzlich zu bisherigen PCM-/Still-Tests lokal PASS. Vollbuild
+und echte Wiederholung der QA (inklusive Prozessgruppen) auf yaVDR offen.

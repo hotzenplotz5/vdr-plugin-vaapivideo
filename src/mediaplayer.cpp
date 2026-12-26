@@ -22,6 +22,7 @@
  */
 
 #include "mediaplayer.h"
+#include "mediaplayer-svdrp.h"
 #include "audio.h"
 #include "common.h"
 #include "config.h"
@@ -736,6 +737,7 @@ struct RemoteState {
     uint32_t session{0};                  ///< Number of the latest playback
     std::optional<StagedPlayback> staged; ///< A start for the hook to launch
     std::optional<uint32_t> stopSession;  ///< Session of a playback for the hook to stop
+    std::optional<MediaSvdrpRequest> command; ///< One session-bound SVDRP command for the hook
 };
 
 /// Bit of @p command in MediaplayerServiceV1::allowedCommands.
@@ -1057,10 +1059,45 @@ auto AnnounceState(MediaplayerServiceV1 state) -> void {
 }
 } // namespace
 
+auto QueueMediaSvdrp(std::string_view option) -> bool {
+    const auto request = ParseMediaSvdrp(option);
+    if (!request) {
+        return false;
+    }
+    RemoteState &remote = Remote();
+    const cMutexLock lock(&remote.mutex);
+    if (remote.command) {
+        return false; // do not overwrite a request from another client
+    }
+    remote.command = request;
+    return true;
+}
+
 auto MediaplayerMainHook() -> void {
     // Here, not in the service call: after a MainMenuAction() without a menu VDR's key dispatch still uses the control
     // it fetched before.
     RemoteState &remote = Remote();
+    std::optional<MediaSvdrpRequest> queued;
+    {
+        const cMutexLock lock(&remote.mutex);
+        queued = std::exchange(remote.command, std::nullopt);
+    }
+    if (queued) {
+        MediaplayerServiceV1 request, reply;
+        using Action = MediaSvdrpRequest::Action;
+        switch (queued->action) {
+            case Action::Pause: request.command = static_cast<uint32_t>(MediaplayerCommand::Pause); break;
+            case Action::Resume: request.command = static_cast<uint32_t>(MediaplayerCommand::Resume); break;
+            case Action::Seek: request.command = static_cast<uint32_t>(MediaplayerCommand::SeekRelative); break;
+            case Action::Stop: request.command = static_cast<uint32_t>(MediaplayerCommand::Stop); break;
+        }
+        request.onlySession = queued->session;
+        request.value = queued->value;
+        const auto fault = RunServiceCommand(request, reply);
+        if (fault.code != MediaplayerError::None) {
+            tsyslog("vaapivideo/mediaplayer: MCTL session %u refused: %s", queued->session, fault.text.c_str());
+        }
+    }
     std::optional<StagedPlayback> start;
     std::optional<uint32_t> stopSession;
     {

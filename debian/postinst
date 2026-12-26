@@ -1,0 +1,19 @@
+#!/bin/sh
+set -e
+
+# A previous yaVDR package may have removed these memberships during upgrade.
+# Use the host's existing device groups; never remove memberships on uninstall.
+if [ "$1" = configure ] && getent passwd vdr >/dev/null; then
+    for group in audio render; do
+        if getent group "$group" >/dev/null; then
+            if ! id -nG vdr | tr ' ' '\n' | grep -Fxq "$group"; then
+                adduser vdr "$group"
+            fi
+        else
+            echo "vaapivideo: group $group does not exist; skipping membership" >&2
+        fi
+    done
+fi
+
+#DEBHELPER#
+exit 0
