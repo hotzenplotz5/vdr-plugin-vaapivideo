@@ -22,6 +22,7 @@
 #include "src/hyperion.h"
 #include "src/lpcm-output-service.h"
 #include "src/mediaplayer.h"
+#include "src/mediaplayer-bookmarks-v1.h"
 #include "src/osd.h"
 
 // C++ Standard Library
@@ -1179,6 +1180,11 @@ auto cVaapiVideoPlugin::Service(const char *serviceId, void *data) -> bool {
             }
         }
         return true;
+    }
+
+    if (std::strcmp(serviceId, MediaplayerBookmarksService) == 0) {
+        if (!data) return true;
+        return CopyMediaplayerBookmarks(data, ReadBookmarks());
     }
 
     // Player-neutral ID: the caller need not know which plugin plays.

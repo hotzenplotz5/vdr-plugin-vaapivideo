@@ -569,6 +569,7 @@ inline constexpr int CONFIG_BOOKMARK_CAPACITY = 5; ///< Resume bookmarks kept (s
 struct MediaBookmark {
     int positionMs{0}; ///< Resume position, > 0 when stored; 0 from BuildBookmark() drops the URI's bookmark
     std::string uri;   ///< Canonical path of the entry; empty = unused slot
+    int durationMs{0}; ///< Runtime only; old setup.conf values have unknown duration
 
     /// Lets a flush tell whether the list changed while it was saving.
     [[nodiscard]] auto operator==(const MediaBookmark &) const -> bool = default;

@@ -2192,6 +2192,7 @@ auto cVaapiPlayer::RequestSeek(int64_t deltaMs) -> void {
         return bookmark; // a song starts over
     }
     bookmark.positionMs = GetCurrentPositionMs();
+    bookmark.durationMs = durationMs;
     return bookmark;
 }
 

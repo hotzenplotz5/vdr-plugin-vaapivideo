@@ -110,3 +110,18 @@ SuiteOSD-QA-Nacharbeit: explizite Paketidentität, zeitlich geordnete
 QA-Versionen und optionale nichtinteraktive FD-Zählung ohne Root-QA.
 Kein VAAPI-Produktcode geändert; getestetes Paket bleibt verwendbar.
 Upstream-Angebot und Main-Merge bleiben getrennte Entscheidungen.
+
+### MP7 – lesender nativer Bookmark-Snapshot
+
+`Mediaplayer-Bookmarks-v1.0` ist eine optionale, native und rein lesende
+Ergänzung (keine Änderung an Control/Event 1.13.0): größenvalidierter
+Fixed-Layout-Puffer mit maximal fünf lokalen URI-/Positions-/Dauer-Einträgen,
+aus dem bereits gesperrt kopierten `ReadBookmarks()`. Keine neue Datei,
+kein Löschen, kein Setup.Save durch den Dienst; alte Bookmark1..5-Werte
+bleiben unverändert. Bekannte Dauer wird nur im Speicher gehalten, alte
+Werte ohne Dauer werden mit 0 (unbekannt) gemeldet. Der terminale Event
+folgt dem nativen PersistBookmark, sodass der Client danach readback
+statt aus dem Endgrund zu raten verwenden kann.
+Unit-Vertrag: vorhandene URI und Position, unbekannte Dauer, ungültige
+Puffer, nichtlokale/ungültige Einträge, kein Schreibzugriff.
+Reale TV-Abnahme gemeinsam mit SuiteOSD bleibt offen.
