@@ -84,3 +84,29 @@ keine Entfernung von Mitgliedschaften, kein eigener Dienstneustart. Wirksam
 für neu gestarteten VDR-Prozess. Gezielte Parser-/Paketgruppen-Regressionen in
 check-migration zusätzlich zu bisherigen PCM-/Still-Tests lokal PASS. Vollbuild
 und echte Wiederholung der QA (inklusive Prozessgruppen) auf yaVDR offen.
+
+## MP7-QA – reale yaVDR-Abnahme (26.12.2026)
+
+INSTALLATION=PASS, QA_EXIT=0, PASS=33 FAIL=0 SKIP=3 MANUAL_REQUIRED=9.
+Ubuntu 26.04.1, VDR 2.8.4 / ABI 14, installiert:
+VAAPI 1.13.0+qa.3df5235f8712 (3df5235f8712), SuiteOSD
+0.9.70~dev+qa.072fff5cc055 (072fff5cc055), QA 303c1dbf8a34.
+VAAPI-Paketbibliothek vor/nach VDR-Start bytegleich mit installierter Datei
+(SHA256 33ef86c179cf811ddf6ea6998ff47f966c8564a572c04d8fbf880240a6fba480),
+Prozessmapping bestätigt, Decoder Ready 1920x1080/50 Hz.
+audio/render-Mitgliedschaften dauerhaft und im laufenden VDR (29/991)
+bestätigt. Zapping, Video, MCTL Pause/Stillstand der Position, Resume,
+Seek +10s, Finished=1, Command=3, Bild, FLAC24, PCM24 sowie HDR10-/HLG-
+Dekodierung PASS, keine neue Timeshift-Sofortaufnahme im QA-Test, keine
+Journal-Fehlerzeilen und kein VDR-Neustart während des Tests.
+
+SKIP: Bookmark-Test (nicht freigegeben), Ressourcen (FD-Zugriff verweigert),
+FirstPicture-Legacy live nicht schaltbar. Neun manuelle TV-/Ton-/OSD-Tests
+bleiben offen; insbesondere physische HDR-/SDR-Ausgabe, hörbare 24-Bit-
+Wiedergabe, image-nex, mp3-DVD-LPCM24 und Fernbedienung. Kein Rückschluss
+aus erfolgreicher Dekodierung auf die tatsächliche HDMI-Ausgabe.
+
+SuiteOSD-QA-Nacharbeit: explizite Paketidentität, zeitlich geordnete
+QA-Versionen und optionale nichtinteraktive FD-Zählung ohne Root-QA.
+Kein VAAPI-Produktcode geändert; getestetes Paket bleibt verwendbar.
+Upstream-Angebot und Main-Merge bleiben getrennte Entscheidungen.
