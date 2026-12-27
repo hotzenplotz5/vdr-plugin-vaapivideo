@@ -22,6 +22,7 @@
  */
 
 #include "mediaplayer.h"
+#include "mediaplayer-playlist-url.h"
 #include "mediaplayer-svdrp.h"
 #include "bookmark-duration-probe.h"
 #include "audio.h"
@@ -85,6 +86,8 @@ extern "C" {
 #include <libavutil/channel_layout.h>
 #include <libavutil/common.h>
 #include <libavutil/dict.h>
+#include <libavutil/opt.h>
+#include <libavutil/mem.h>
 #include <libavutil/dovi_meta.h>
 #include <libavutil/error.h>
 #include <libavutil/mastering_display_metadata.h>
@@ -231,6 +234,7 @@ struct FreeFile {
 
 /// Last path component; the whole string when it has no '/'.
 [[nodiscard]] auto Basename(std::string_view path) -> std::string {
+    if (playlist_url::HasScheme(path)) return playlist_url::Display(path);
     if (const auto pos = path.find_last_of('/'); pos != std::string_view::npos) {
         return std::string{path.substr(pos + 1)};
     }
@@ -427,6 +431,7 @@ struct FreeFile {
     if (HasUrlScheme(row) || IsEqualIgnoringCase(row.substr(0, 5), "file:")) {
         return StripFileScheme(row);
     }
+    if (playlist_url::IsHttp(playlist)) return playlist_url::Resolve(playlist, row);
     if (!HasUrlScheme(playlist)) {
         return row.starts_with('/') ? std::string{row} : std::format("{}/{}", Dirname(playlist), row);
     }
@@ -713,7 +718,7 @@ auto FlushBookmarkSave() -> void {
     }
     const MediaBookmark &latest = slots.front();
     dsyslog("vaapivideo/mediaplayer: saved bookmarks -- latest='%s' position=%dms",
-            latest.uri.empty() ? "(none)" : latest.uri.c_str(), latest.positionMs);
+            latest.uri.empty() ? "(none)" : playlist_url::Display(latest.uri).c_str(), latest.positionMs);
 }
 
 auto ReadBookmarks() -> std::vector<MediaBookmark> {
@@ -923,7 +928,7 @@ auto RecordEndLocked(RemoteState &remote, MediaplayerServiceV1 ended) -> void {
     playback.originUri = StripFileScheme(request.uri);
     playback.returnPlugin = request.returnPlugin;
     if (MediaplayerFault fault = ResolvePlayback(request, playback); fault.code != MediaplayerError::None) {
-        esyslog("vaapivideo/mediaplayer: cannot play '%s' -- %s", request.uri.c_str(), fault.text.c_str());
+        esyslog("vaapivideo/mediaplayer: cannot play '%s' -- %s", playlist_url::Display(request.uri).c_str(), fault.text.c_str());
         return fault;
     }
     RemoteState &remote = Remote();
@@ -1369,7 +1374,8 @@ extern "C" auto InterruptOnStop(void *opaque) -> int {
 }
 } // namespace
 
-[[nodiscard]] auto cVaapiMediaSource::FetchPlaylist(const std::string &uri) -> std::string {
+[[nodiscard]] auto cVaapiMediaSource::FetchPlaylist(const std::string &uri, std::string &effectiveUri) -> std::string {
+    effectiveUri = uri;
     AVDictionary *options = nullptr;
     if (av_dict_set_int(&options, "rw_timeout", NETWORK_IO_TIMEOUT_US, 0) < 0) [[unlikely]] {
         av_dict_free(&options);
@@ -1383,16 +1389,27 @@ extern "C" auto InterruptOnStop(void *opaque) -> int {
         return {}; // the caller reports why the URI did not open
     }
     const std::unique_ptr<AVIOContext, FreeAVIOContext> input{raw};
+    if (playlist_url::IsHttp(uri)) {
+        uint8_t *location = nullptr;
+        const int locationRet = av_opt_get(input.get(), "location", AV_OPT_SEARCH_CHILDREN, &location);
+        const std::unique_ptr<uint8_t, decltype(&av_free)> locationOwner{location, &av_free};
+        if (locationRet >= 0 && location) {
+            const std::string_view redirected{reinterpret_cast<const char *>(location)};
+            if (playlist_url::IsHttp(redirected)) effectiveUri = redirected;
+        }
+    }
     std::string content;
     std::array<unsigned char, 4096> chunk{};
     while (content.size() <= MEDIAPLAYER_PLAYLIST_LIMIT_BYTES) {
         const int got = avio_read(input.get(), chunk.data(), static_cast<int>(chunk.size()));
         if (got <= 0) {
-            return got == 0 || got == AVERROR_EOF ? content : std::string{};
+            if ((got == 0 || got == AVERROR_EOF) && content.size() <= MEDIAPLAYER_PLAYLIST_LIMIT_BYTES &&
+                (IsPlaylistText(content, uri) || IsPlaylistText(content, effectiveUri))) return content;
+            return {};
         }
         const bool first = content.empty();
         content.append(chunk.begin(), chunk.begin() + got);
-        if (first && !IsPlaylistText(content, uri)) {
+        if (first && !IsPlaylistText(content, uri) && !IsPlaylistText(content, effectiveUri)) {
             break; // not an endless stream of something else up to the limit
         }
     }
@@ -1476,7 +1493,7 @@ extern "C" auto InterruptOnStop(void *opaque) -> int {
         Close();
         return {.code = MediaplayerError::Unplayable, .text = "no decodable audio stream"};
     }
-    isyslog("vaapivideo/mediaplayer: opened '%s' -- video=%s%s audio=%s cover=%s duration=%dms", uriString.c_str(),
+    isyslog("vaapivideo/mediaplayer: opened '%s' -- video=%s%s audio=%s cover=%s duration=%dms", playlist_url::Display(uriString).c_str(),
             videoStreamIndex >= 0 ? avcodec_get_name(videoInfo.codecId) : "none", Stereo3dLabel(videoInfo.stereo3d),
             audioStreamIndex >= 0 ? avcodec_get_name(audioInfo.codecId) : "none", YesNo(coverStreamIndex >= 0),
             GetDurationMs());
@@ -2871,8 +2888,9 @@ auto cVaapiPlayer::DrainTailAtEof() -> void {
     if (!HasUrlScheme(list.uri)) {
         return false;
     }
-    std::vector<PlaylistEntry> rows =
-        ParseM3u(cVaapiMediaSource{&stopping, &ioInterrupt}.FetchPlaylist(list.uri), list.uri);
+    std::string effectiveUri;
+    const auto text = cVaapiMediaSource{&stopping, &ioInterrupt}.FetchPlaylist(list.uri, effectiveUri);
+    std::vector<PlaylistEntry> rows = ParseM3u(text, effectiveUri);
     if (rows.empty()) {
         return false;
     }
@@ -2881,7 +2899,7 @@ auto cVaapiPlayer::DrainTailAtEof() -> void {
             row.title = rows.size() == 1 ? list.title : Basename(row.uri); // a station's list: one untitled stream
         }
     }
-    isyslog("vaapivideo/mediaplayer: loaded playlist '%s' -- entries=%zu", list.uri.c_str(), rows.size());
+    isyslog("vaapivideo/mediaplayer: loaded playlist '%s' -- entries=%zu", playlist_url::Display(list.uri).c_str(), rows.size());
     const cMutexLock lock(&entryInfoMutex);
     const auto at = playlist.erase(playlist.begin() + static_cast<std::ptrdiff_t>(index));
     playlist.insert(at, std::make_move_iterator(rows.begin()), std::make_move_iterator(rows.end()));
@@ -3039,7 +3057,7 @@ auto cVaapiPlayer::DrainTailAtEof() -> void {
         if (stopping.load(std::memory_order_acquire) || ioInterrupt.load(std::memory_order_acquire)) {
             continue; // a key during that fetch
         }
-        esyslog("vaapivideo/mediaplayer: cannot play '%s' -- %s%s", playlist.at(index).uri.c_str(), fault.text.c_str(),
+        esyslog("vaapivideo/mediaplayer: cannot play '%s' -- %s%s", playlist_url::Display(playlist.at(index).uri).c_str(), fault.text.c_str(),
                 playlist.size() > 1 ? ", skipped" : "");
         SetFault(std::move(fault));
         if (step < 0 && index == 0) {
@@ -4771,7 +4789,7 @@ auto cVaapiFileBrowser::OpenBookmarkList() -> void {
         std::string label = Basename(bookmark.uri);
         const std::string folder = Dirname(bookmark.uri);
         const auto relative = RelativeToRoot(folder, mediaRoot);
-        if (!relative || *relative != ".") { // nothing for the media root itself
+        if (!playlist_url::HasScheme(bookmark.uri) && (!relative || *relative != ".")) { // nothing for the media root itself
             label += std::format(" ({})", relative ? relative->string() : folder);
         }
         rows.push_back({*FormatHms(bookmark.positionMs), PrintableName(std::move(label))});

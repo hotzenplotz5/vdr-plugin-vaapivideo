@@ -330,7 +330,7 @@ class cVaapiMediaSource final : public IMediaSource {
     // ========================================================================
     auto Close() noexcept -> void; ///< Idempotent; releases AVFormatContext
     /// The playlist text at the URL @p uri; empty when it is none, cannot be read or a flag aborts the read.
-    [[nodiscard]] auto FetchPlaylist(const std::string &uri) -> std::string;
+    [[nodiscard]] auto FetchPlaylist(const std::string &uri, std::string &effectiveUri) -> std::string;
     /// Open @p uri and pick its streams. The fault, not logged, when it cannot be played.
     [[nodiscard]] auto Open(std::string_view uri) -> MediaplayerFault;
 
