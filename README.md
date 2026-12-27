@@ -1419,6 +1419,22 @@ C-API resource, VDR threading primitives); the full rules are in `.github/copilo
   `radeonsi`), a static per-channel transfer-function swap in the CRTC gamma LUT.
 
 
+### Suite MP.12a – native playlist and HTTP input follow-up (27 December 2026)
+
+- Existing M3U/M3U8 and libavformat/HLS playback, start entry, session-bound control, timeout
+  and interrupt callback remain the sole playback owner. No service ABI or bookmark format change.
+- Plain HTTP(S) playlist fallback takes the effective AVIO HTTP location after redirects; relative,
+  network-path and query references resolve against that location. Absolute signed URLs are retained.
+  HLS stays with libavformat; binary, HTML and HLS content are not treated as plain lists.
+- Plugin-owned URI logs, URL-derived fallback titles and the bookmark menu no longer display
+  network source strings (credentials may be present in path or query as well as userinfo).
+  Native URL identity and pre-existing bookmark persistence are unchanged; this is not a private
+  IPTV credential vault or a guarantee about FFmpeg/third-party logs.
+- Focused C++20 URL/label, session SVDRP and bookmark snapshot regression PASS; loopback
+  FFmpeg AVIO redirect-location readback PASS. Native build, playback with real HLS/direct VOD,
+  seekability/unknown duration, abort/timeout and TV acceptance remain NOT_VERIFIED.
+  Provider-owned credentials and opaque catalog playback remain in VDR-Suite IPTV.8/MP.12b.
+
 ## Credits
 
 - **Author:** Dirk Nehring &lt;<dnehring@gmx.net>&gt;
