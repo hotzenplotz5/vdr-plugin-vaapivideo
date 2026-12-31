@@ -178,3 +178,19 @@ sind dem tatsächlichen 1.14.0-Owner angepasst, ohne die Service-ABI zu ändern.
 `tests/migration-bindings.py` kompiliert und prüft die tatsächlichen
 betroffenen Quellcodeabschnitte mit isolierten Owner-Stubs; kein Vollbuild-
 oder Hardware-Nachweis. Vollbuild und FFmpeg-/HDR-Tests auf yaVDR erneut offen.
+
+
+### 1.14.0 – yaVDR-Vollbuild und Offline-Abnahme
+
+Maintainer-Log für Produktcode `191a03eb3b1e493bd0837a9e1d78fb55b9c747db`:
+VDR 2.8.4 / libavcodec 62.11.100 / libva 1.23.0. Der inkrementelle
+`make -j2` kompiliert alle verbleibenden Übersetzungseinheiten und linkt
+`libvdr-vaapivideo.so` erfolgreich. Der Testblock erreicht nach allen
+vorangestellten Prüfungen `VAAPIVIDEO_1_14_0_BUILD_AND_TEST=PASS`.
+`BOOKMARK_CONTAINER_DURATION=PASS` (FFmpeg-Warnungen beim absichtlich
+ungültigen Container) und `VAAPIVIDEO_EXTERNAL_RGB48_HDR_MASTER=PASS`.
+Die vollständige Plugin-Kompilierung, die Container-Dauerprobe und die
+HDR-Master-Konvertierung sind damit PASS auf yaVDR; keine Installation,
+kein VDR-Neustart. Debian-Paketbau, installierte Bibliotheksidentität,
+Live-/Replay-/PiP-Integration und physische HDMI-/TV-Abnahme bleiben offen.
+Vorhandener Build: `/tmp/tmp.t4ihg0YkEM/vaapivideo` (wiederverwenden, solange vorhanden).
