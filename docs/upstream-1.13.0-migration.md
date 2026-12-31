@@ -194,3 +194,18 @@ HDR-Master-Konvertierung sind damit PASS auf yaVDR; keine Installation,
 kein VDR-Neustart. Debian-Paketbau, installierte Bibliotheksidentität,
 Live-/Replay-/PiP-Integration und physische HDMI-/TV-Abnahme bleiben offen.
 Vorhandener Build: `/tmp/tmp.t4ihg0YkEM/vaapivideo` (wiederverwenden, solange vorhanden).
+
+
+### 1.14.0 – yaVDR Debian-Paketbau
+
+Maintainer-Log: `dpkg-buildpackage -b -us -uc -nc -j2` PASS, einschließlich
+`check-migration` und vaapivideo-probe. Produktcode `191a03eb3b1e493bd0837a9e1d78fb55b9c747db`.
+Paket `vdr-plugin-vaapivideo_1.14.0+qa.v1798754581919510605.191a03eb3b1e_amd64.deb`,
+603414 Bytes, SHA256 `0e1619a5caf304e546e543650e2257d99805a98e43c89e9c8e3c00fbfeb80e56`.
+Paketpfad auf yaVDR: `/tmp/tmp.t4ihg0YkEM/`.
+Paket enthält `usr/lib/vdr/plugins/libvdr-vaapivideo.so.14`, `vaapivideo-probe`
+und Übersetzungen; Abhängigkeit `vdr-abi-2.8.4-0yavdr` und FFmpeg 8
+(libavcodec62/libavformat62) ausgewiesen. Paketbau PASS; libc6-Diversions-
+und QA-Maildomain-Warnungen waren nicht fatal. Noch nicht installiert,
+kein Neustart; reale VDR-/SuiteOSD-/PiP-Abnahme offen. Vorhandenes Paket
+wiederverwenden, kein erneuter VAAPI- oder SuiteOSD-Build erforderlich.
