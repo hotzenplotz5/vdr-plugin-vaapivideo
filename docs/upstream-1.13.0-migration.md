@@ -142,3 +142,27 @@ keine Änderung am Setup-Format, kein SetupStore/Save durch den Service.
 check-bookmark-duration erzeugt eine kurze lokale MKV-Fixture und prüft
 Dauer, Nicht-Medium, FIFO und URL. Ausführung auf yaVDR offen
 (FFmpeg-Entwicklungsbibliotheken hier nicht vorhanden).
+
+
+## Folge-Migration auf Upstream 1.14.0 (31.12.2026)
+
+- Basis: offizieller Tag v1.14.0 (`9dac0cdda8a132a84988c7c2f07cb34c3185365b`),
+  bisheriger Fork-Head `82ae01c8e4f7e0f17243211f79950e8509e0b6e9`.
+- Bestehender Migrationsbranch bleibt erhalten; kein Main-Merge. Konflikte in
+  device.cpp (attachState plus Still-Lease-Widerruf) und mediaplayer.cpp
+  (PollMediaplayer plus MCTL, URL-Ausgabe) aufgelöst. Die Service-ABI von
+  Mediaplayer-Control/Event bleibt strukturell identisch (9388 Bytes).
+- Eigene HDR-Still-, DVD-LPCM24-, MCTL-, Bookmark-/Dauer-, Paketgruppen- und
+  HTTP-Playlist-Redirect-Erweiterungen bleiben erhalten. Upstream-RedactUri
+  verwendet den bestehenden strengeren Suite-URL-Label-Helper; auch PLAY-
+  Antworten geben keine rohe URL aus. FFmpeg-/VDR-eigene Logs sind davon unberührt.
+- Native PiP-Funktion und SVDRP PIP kommen aus Upstream; noch keine neue
+  SuiteOSD-/Web-PiP-Bedienung. FFmpeg 7.1+ ist jetzt Mindestanforderung.
+- Lokaler check-migration: PCM, Still-Lease, Still-Device, Playlist-URL,
+  Bookmark-Snapshot, MCTL und Paketgruppen PASS. Vollbuild, Bookmark-Dauer-
+  Probe, Still-Master, Paketinstallation und echte TV-Abnahme NOT_VERIFIED
+  (VDR-/FFmpeg-/VAAPI-Entwicklungsbibliotheken lokal nicht vorhanden).
+- Nächste yaVDR-Abnahme: MP7 mit 1.14.0 wiederholen, exakte Resume-/TS-Seeks,
+  HTTP-Pause und Wiederanlauf, PiP über Live/Replay/Mediaplayer und
+  Tuner-/Aufnahmekonflikte sowie HDR/HLG und Transparenz prüfen. Bestehende
+  manuelle Prüfungen bleiben offen; kein Rückschluss von Unit-Tests auf TV.

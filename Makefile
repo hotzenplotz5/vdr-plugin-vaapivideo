@@ -139,6 +139,7 @@ SOURCES = $(PLUGIN).cpp \
           src/mediaplayer.cpp \
           src/osd.cpp \
           src/pes.cpp \
+          src/pip.cpp \
           src/stream.cpp \
           src/subtitle.cpp
 

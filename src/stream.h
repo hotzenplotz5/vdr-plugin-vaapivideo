@@ -15,13 +15,12 @@
 #include "common.h"
 
 // C++ Standard Library
-#include <algorithm>
-#include <array>
 #include <cstdint>
+#include <memory>
 #include <span>
 
 // ============================================================================
-// === STREAM DATA MODEL ===
+// === TYPES ===
 // ============================================================================
 
 /// Audio elementary stream descriptor; designated initializers depend on the field order.
@@ -70,10 +69,10 @@ struct VideoStreamInfo {
     bool streamInterlaced{false}; ///< Interlaced according to the sequence or container; forces deinterlacing
 
     // --- VUI color ---
-    AVColorSpace colorSpace{AVCOL_SPC_UNSPECIFIED};                ///< VUI matrix coefficients
-    AVColorPrimaries primaries{AVCOL_PRI_UNSPECIFIED};             ///< VUI color primaries
-    AVColorRange range{AVCOL_RANGE_UNSPECIFIED};                   ///< VUI color range (Limited / Full)
-    AVColorTransferCharacteristic transfer{AVCOL_TRC_UNSPECIFIED}; ///< VUI transfer function
+    AVColorPrimaries colorPrimaries{AVCOL_PRI_UNSPECIFIED};             ///< VUI color primaries
+    AVColorRange colorRange{AVCOL_RANGE_UNSPECIFIED};                   ///< VUI color range (Limited / Full)
+    AVColorSpace colorspace{AVCOL_SPC_UNSPECIFIED};                     ///< VUI matrix coefficients
+    AVColorTransferCharacteristic colorTransfer{AVCOL_TRC_UNSPECIFIED}; ///< VUI transfer function
 
     // --- HDR ---
     // Container HDR static metadata: VP9 and AV1 carry it here, not in the bitstream, and without it
@@ -88,70 +87,21 @@ struct VideoStreamInfo {
 // === BACKEND SELECTION TABLES ===
 // ============================================================================
 
-/// One row of STREAM_VIDEO_BACKEND_TABLE. A new codec needs a GpuCaps flag, a row and a case in ProbeGpuCaps().
-struct VideoBackendCap {
-    AVCodecID codecId;   ///< Codec to match
-    int profile;         ///< Profile to match; AV_PROFILE_UNKNOWN = any
-    BitDepth bitDepth;   ///< Bit depth to match
-    bool GpuCaps::*flag; ///< Set by ProbeGpuCaps() when the driver offers this combination
+/// SelectVideoDecoder() result.
+struct VideoDecoderChoice {
+    const AVCodec *codec{}; ///< Null when FFmpeg has no decoder at all
+    bool hardware{};        ///< @c codec runs on the GPU
 };
 
-/// GpuCaps flag per codec, profile and bit depth: the first matching row wins, so the most specific go first.
-inline constexpr std::array<VideoBackendCap, 11> STREAM_VIDEO_BACKEND_TABLE{{
-    {.codecId = AV_CODEC_ID_MPEG2VIDEO,
-     .profile = AV_PROFILE_UNKNOWN,
-     .bitDepth = BitDepth::k8,
-     .flag = &GpuCaps::hwMpeg2},
-    {.codecId = AV_CODEC_ID_H264,
-     .profile = AV_PROFILE_H264_HIGH_10,
-     .bitDepth = BitDepth::k10,
-     .flag = &GpuCaps::hwH264High10},
-    {.codecId = AV_CODEC_ID_H264, .profile = AV_PROFILE_UNKNOWN, .bitDepth = BitDepth::k8, .flag = &GpuCaps::hwH264},
-    {.codecId = AV_CODEC_ID_HEVC,
-     .profile = AV_PROFILE_HEVC_MAIN_10,
-     .bitDepth = BitDepth::k10,
-     .flag = &GpuCaps::hwHevcMain10},
-    {.codecId = AV_CODEC_ID_HEVC, .profile = AV_PROFILE_UNKNOWN, .bitDepth = BitDepth::k8, .flag = &GpuCaps::hwHevc},
-    {.codecId = AV_CODEC_ID_AV1,
-     .profile = AV_PROFILE_AV1_MAIN,
-     .bitDepth = BitDepth::k10,
-     .flag = &GpuCaps::hwAv1Main10},
-    {.codecId = AV_CODEC_ID_AV1, .profile = AV_PROFILE_UNKNOWN, .bitDepth = BitDepth::k8, .flag = &GpuCaps::hwAv1},
-    {.codecId = AV_CODEC_ID_VP9,
-     .profile = AV_PROFILE_VP9_2,
-     .bitDepth = BitDepth::k10,
-     .flag = &GpuCaps::hwVp9Profile2},
-    {.codecId = AV_CODEC_ID_VP9, .profile = AV_PROFILE_UNKNOWN, .bitDepth = BitDepth::k8, .flag = &GpuCaps::hwVp9},
-    {.codecId = AV_CODEC_ID_VVC,
-     .profile = AV_PROFILE_UNKNOWN,
-     .bitDepth = BitDepth::k10,
-     .flag = &GpuCaps::hwVvcMain10},
-    {.codecId = AV_CODEC_ID_VVC, .profile = AV_PROFILE_UNKNOWN, .bitDepth = BitDepth::k8, .flag = &GpuCaps::hwVvc},
-}};
+/// A context for @p choice, set up for the GPU where it says so and still to be opened; null when out of memory.
+[[nodiscard]] auto CreateVideoDecoder(const VideoDecoderChoice &choice, const AVBufferRef *hwDeviceRef)
+    -> std::unique_ptr<AVCodecContext, FreeAVCodecContext>;
 
-// A null flag would silently select software decode.
-static_assert(std::ranges::all_of(STREAM_VIDEO_BACKEND_TABLE,
-                                  [](const VideoBackendCap &c) constexpr noexcept -> bool {
-                                      return c.flag != nullptr;
-                                  }),
-              "STREAM_VIDEO_BACKEND_TABLE has a row with a null GpuCaps flag pointer");
-
-/// Codecs with an IEC61937 wrapper (AC-4 and MPEG-H once FFmpeg's spdif muxer has one). DTS covers DTS-HD, which FFmpeg
-/// tells apart only by profile. AudioSinkCaps::Supports() tells what the sink takes.
-inline constexpr std::array<AVCodecID, 6> STREAM_AUDIO_PASSTHROUGH_TABLE{{
-    AV_CODEC_ID_AC3,
-    AV_CODEC_ID_EAC3,
-    AV_CODEC_ID_DTS,
-    AV_CODEC_ID_TRUEHD,
-    AV_CODEC_ID_AC4,
-    AV_CODEC_ID_MPEGH_3D_AUDIO,
-}};
-
-/// True iff @p codec is in STREAM_AUDIO_PASSTHROUGH_TABLE; the sink is not asked.
+/// True iff @p codec has an IEC61937 wrapper; the sink is not asked.
 [[nodiscard]] auto IsPassthroughCapable(AVCodecID codec) noexcept -> bool;
 
-/// The GpuCaps member that gates hardware decode of @p info, read as caps.*(result); nullptr = software decode.
-[[nodiscard]] auto SelectVideoBackendCap(const VideoStreamInfo &info) noexcept -> bool GpuCaps::*;
+/// The FFmpeg decoder for @p info, on the GPU where @p caps and FFmpeg both allow it.
+[[nodiscard]] auto SelectVideoDecoder(const VideoStreamInfo &info, const GpuCaps &caps) noexcept -> VideoDecoderChoice;
 
 // ============================================================================
 // === CODEC DETECTION ===
@@ -178,16 +128,17 @@ struct AudioDetection {
 // === SPS PEEK ===
 // ============================================================================
 
-/// Minimal in-band parameter set peek:
-///   H.264  (NAL type 7):  profile / level / bit depth
-///   HEVC   (NAL type 33): profile / level / bit depth / coded size
-///   MPEG-2 (sequence_header + sequence_extension): coded size / progressive_sequence / 4:2:2 chroma
+/// Minimal in-band parameter set peek.
+///  - H.264 (NAL type 7): profile, level, bit depth
+///  - HEVC (NAL type 33): profile, level, bit depth, coded size
+///  - MPEG-2 (sequence_header + sequence_extension): coded size, progressive_sequence, 4:2:2 chroma
+///
 /// VUI color is not parsed. On an error or another codec hasSps stays false; callers then wait for an access unit with
 /// parameter sets instead of guessing 8 bit.
 [[nodiscard]] auto ProbeVideoSps(AVCodecID codec, std::span<const uint8_t> accessUnit) noexcept -> VideoStreamInfo;
 
 // ============================================================================
-// === MEDIAPLAYER SEAM ===
+// === MEDIA SOURCE ===
 // ============================================================================
 
 /// Kind of a packet from IMediaSource::ReadPacket(), as AVPacket::stream_index is private to the implementation.
@@ -229,7 +180,6 @@ class IMediaSource {
     // ========================================================================
     /// Audio stream descriptor, valid after the implementation's Open(); an audio track switch replaces it.
     [[nodiscard]] virtual auto GetAudioInfo() const noexcept -> const AudioStreamInfo & = 0;
-
     /// Video stream descriptor, valid and stable after the implementation's Open().
     [[nodiscard]] virtual auto GetVideoInfo() const noexcept -> const VideoStreamInfo & = 0;
 };

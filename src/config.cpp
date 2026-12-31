@@ -102,9 +102,9 @@ constexpr uint32_t CONFIG_VIDEO_WIDTH_MAX = 3840U;  ///< Largest width ParseReso
         return false;
     }
 
-    // Sanity bounds, not hardware limits: 23 Hz admits 23.976p written as 23, and 4K / 120 Hz is the ceiling the
-    // VAAPI/DRM stack is tested against. A value outside is almost certainly a typo that would surface later as a
-    // confusing modeset failure.
+    // Sanity bounds, not hardware limits: 23 Hz admits 23.976p written as 23, 4K is the largest size the VAAPI/DRM
+    // stack is tested with, and 240 Hz covers gaming displays. A value outside is almost certainly a typo that would
+    // surface later as a confusing modeset failure.
     if (width < 640 || width > CONFIG_VIDEO_WIDTH_MAX) [[unlikely]] {
         esyslog("vaapivideo/config: width %u outside valid range [640, %u]", width, CONFIG_VIDEO_WIDTH_MAX);
         return false;
@@ -113,15 +113,15 @@ constexpr uint32_t CONFIG_VIDEO_WIDTH_MAX = 3840U;  ///< Largest width ParseReso
         esyslog("vaapivideo/config: height %u outside valid range [480, %u]", height, CONFIG_VIDEO_HEIGHT_MAX);
         return false;
     }
-    if (rate < 23 || rate > 120) [[unlikely]] {
-        esyslog("vaapivideo/config: refresh rate %u outside valid range [23, 120]", rate);
+    if (rate < 23 || rate > 240) [[unlikely]] {
+        esyslog("vaapivideo/config: refresh rate %u outside valid range [23, 240]", rate);
         return false;
     }
 
     outputWidth = width;
     outputHeight = height;
-    refreshRate = rate;
-    dsyslog("vaapivideo/config: set resolution %ux%u@%uHz -- aspect=%.3f", outputWidth, outputHeight, refreshRate,
+    refreshHz = rate;
+    dsyslog("vaapivideo/config: set resolution %ux%u@%uHz -- aspect=%.3f", outputWidth, outputHeight, refreshHz,
             GetAspectRatio());
     return true;
 }
@@ -194,13 +194,13 @@ constexpr uint32_t CONFIG_VIDEO_WIDTH_MAX = 3840U;  ///< Largest width ParseReso
 }
 
 // ============================================================================
-// === MEDIA BOOKMARKS ===
+// === BOOKMARKS ===
 // ============================================================================
 
 namespace {
 
-/// VDR's cSetupLine::Parse() trims a value, folds whitespace runs and ends at a line break: so `'%'`, control bytes and
-/// every space but a lone inner one go out as `%XX`.
+/// VDR's cSetupLine::Parse() trims a value, folds whitespace runs and ends at a line break: so percent signs, control
+/// bytes and every space but a lone inner one go out percent-encoded.
 [[nodiscard]] auto EscapeBookmarkUri(std::string_view uri) -> std::string {
     std::string out;
     out.reserve(uri.size());
@@ -273,13 +273,17 @@ namespace {
                                                MinResolutionModeName(minResolution.load(std::memory_order_relaxed)),
                                                MaxRefreshModeName(maxRefreshRate.load(std::memory_order_relaxed)),
                                                modeScope.empty() ? "none" : modeScope);
+    const std::string pip =
+        std::format("size={}% position='{}' margin={}% opacity={}%", pipSize.load(std::memory_order_relaxed),
+                    PipPositionName(pipPosition.load(std::memory_order_relaxed)),
+                    pipMargin.load(std::memory_order_relaxed), pipOpacity.load(std::memory_order_relaxed));
     const std::string ambientLight =
         hyperion.load(std::memory_order_relaxed)
             ? std::format("server='{}' light='{}'", GetHyperionServer(), AmbientDescription(GetAmbient()))
             : std::string{"off"};
     return std::format("pcm_latency={}ms passthrough_latency={}ms passthrough={} pcm_channels={} hdr={} "
                        "10bit_output={} clear_on_switch={} quick_action='{}' trace={}; post-processing: {}; "
-                       "mode switch: {}; zoom: {}; hyperion: {}; bookmarks: count={}{}",
+                       "mode switch: {}; zoom: {}; pip: {}; hyperion: {}; bookmarks: count={}{}",
                        pcmLatency.load(std::memory_order_relaxed), passthroughLatency.load(std::memory_order_relaxed),
                        PassthroughModeName(passthroughMode.load(std::memory_order_relaxed)),
                        PcmChannelModeName(pcmChannelMode.load(std::memory_order_relaxed)),
@@ -287,8 +291,8 @@ namespace {
                        DeepColorModeName(deepColor.load(std::memory_order_relaxed)),
                        clearOnChannelSwitch.load(std::memory_order_relaxed) ? "on" : "off",
                        QuickActionName(quickAction.load(std::memory_order_relaxed)),
-                       trace.load(std::memory_order_relaxed) ? "on" : "off", postProc, modeSwitch, zoom, ambientLight,
-                       marks.size(), mark);
+                       trace.load(std::memory_order_relaxed) ? "on" : "off", postProc, modeSwitch, zoom, pip,
+                       ambientLight, marks.size(), mark);
 }
 
 namespace {
@@ -298,81 +302,6 @@ namespace {
     static cMutex mutex;
     return mutex;
 }
-
-} // namespace
-
-[[nodiscard]] auto VaapiConfig::GetAmbient() const -> AmbientSetting {
-    const cMutexLock lock(&HyperionMutex());
-    return ambient;
-}
-
-[[nodiscard]] auto VaapiConfig::GetHyperionEffects() const -> std::vector<std::string> {
-    const cMutexLock lock(&HyperionMutex());
-    return hyperionEffects;
-}
-
-[[nodiscard]] auto VaapiConfig::GetHyperionServer() const -> std::string {
-    const cMutexLock lock(&HyperionMutex());
-    return hyperionServer.empty() ? std::string{CONFIG_HYPERION_SERVER_DEFAULT} : hyperionServer;
-}
-
-[[nodiscard]] auto VaapiConfig::GetHyperionStatus() const -> HyperionStatus {
-    const cMutexLock lock(&HyperionMutex());
-    return hyperionStatus;
-}
-
-[[nodiscard]] auto VaapiConfig::GetZoomLevelOfStop(int stop) const -> int {
-    if (stop < 1 || stop > CONFIG_ZOOM_PRESET_COUNT) {
-        return 0;
-    }
-    return zoomLevel.at(static_cast<size_t>(stop - 1)).load(std::memory_order_relaxed);
-}
-
-auto VaapiConfig::SetAmbient(AmbientMode mode, std::string_view effect) -> void {
-    const cMutexLock lock(&HyperionMutex());
-    if (mode != AmbientMode::Effect) {
-        effect = {};
-    }
-    if (mode != ambient.mode || effect != ambient.effect) {
-        ambient.mode = mode;
-        ambient.effect = effect;
-        ambientGen.fetch_add(1, std::memory_order_release);
-    }
-}
-
-[[nodiscard]] auto VaapiConfig::SetHyperionEffects(std::vector<std::string> effects) -> bool {
-    const cMutexLock lock(&HyperionMutex());
-    if (effects == hyperionEffects) {
-        return false;
-    }
-    hyperionEffects = std::move(effects);
-    hyperionEffectsGen.fetch_add(1, std::memory_order_release);
-    return true;
-}
-
-[[nodiscard]] auto VaapiConfig::SetHyperionServer(std::string_view server) -> bool {
-    if (server == CONFIG_HYPERION_SERVER_DEFAULT) {
-        server = {};
-    } else if (!server.empty() && !ParseHyperionServer(server)) {
-        return false;
-    }
-    const cMutexLock lock(&HyperionMutex());
-    if (server != hyperionServer) {
-        hyperionServer = server;
-        hyperionServerGen.fetch_add(1, std::memory_order_release);
-    }
-    return true;
-}
-
-auto VaapiConfig::SetHyperionStatus(HyperionStatus status) -> void {
-    const cMutexLock lock(&HyperionMutex());
-    if (status != hyperionStatus) {
-        hyperionStatus = std::move(status);
-        hyperionStatusGen.fetch_add(1, std::memory_order_release);
-    }
-}
-
-namespace {
 
 /// Parse the whole string: from_chars() alone would accept "50x" as 50.
 [[nodiscard]] auto ParseWholeInt(const char *value) -> std::optional<int> {
@@ -385,7 +314,7 @@ namespace {
     return parsed;
 }
 
-/// Inverse of EscapeBookmarkUri(); nullopt on a '%' without two hex digits.
+/// Inverse of EscapeBookmarkUri(); nullopt on a percent sign without two hex digits.
 [[nodiscard]] auto UnescapeBookmarkUri(std::string_view text) -> std::optional<std::string> {
     std::string out;
     out.reserve(text.size());
@@ -468,6 +397,77 @@ auto ParseEnumValue(const char *key, const char *value, std::atomic<EnumT> &targ
 }
 
 } // namespace
+
+[[nodiscard]] auto VaapiConfig::GetAmbient() const -> AmbientSetting {
+    const cMutexLock lock(&HyperionMutex());
+    return ambient;
+}
+
+[[nodiscard]] auto VaapiConfig::GetHyperionEffects() const -> std::vector<std::string> {
+    const cMutexLock lock(&HyperionMutex());
+    return hyperionEffects;
+}
+
+[[nodiscard]] auto VaapiConfig::GetHyperionServer() const -> std::string {
+    const cMutexLock lock(&HyperionMutex());
+    return hyperionServer.empty() ? std::string{CONFIG_HYPERION_SERVER_DEFAULT} : hyperionServer;
+}
+
+[[nodiscard]] auto VaapiConfig::GetHyperionStatus() const -> HyperionStatus {
+    const cMutexLock lock(&HyperionMutex());
+    return hyperionStatus;
+}
+
+[[nodiscard]] auto VaapiConfig::GetZoomLevelOfStop(int stop) const -> int {
+    if (stop < 1 || stop > CONFIG_ZOOM_PRESET_COUNT) {
+        return 0;
+    }
+    return zoomLevel.at(static_cast<size_t>(stop - 1)).load(std::memory_order_relaxed);
+}
+
+auto VaapiConfig::SetAmbient(AmbientMode mode, std::string_view effect) -> void {
+    const cMutexLock lock(&HyperionMutex());
+    if (mode != AmbientMode::Effect) {
+        effect = {};
+    }
+    if (mode != ambient.mode || effect != ambient.effect) {
+        ambient.mode = mode;
+        ambient.effect = effect;
+        ambientGen.fetch_add(1, std::memory_order_release);
+    }
+}
+
+[[nodiscard]] auto VaapiConfig::SetHyperionEffects(std::vector<std::string> effects) -> bool {
+    const cMutexLock lock(&HyperionMutex());
+    if (effects == hyperionEffects) {
+        return false;
+    }
+    hyperionEffects = std::move(effects);
+    hyperionEffectsGen.fetch_add(1, std::memory_order_release);
+    return true;
+}
+
+[[nodiscard]] auto VaapiConfig::SetHyperionServer(std::string_view server) -> bool {
+    if (server == CONFIG_HYPERION_SERVER_DEFAULT) {
+        server = {};
+    } else if (!server.empty() && !ParseHyperionServer(server)) {
+        return false;
+    }
+    const cMutexLock lock(&HyperionMutex());
+    if (server != hyperionServer) {
+        hyperionServer = server;
+        hyperionServerGen.fetch_add(1, std::memory_order_release);
+    }
+    return true;
+}
+
+auto VaapiConfig::SetHyperionStatus(HyperionStatus status) -> void {
+    const cMutexLock lock(&HyperionMutex());
+    if (status != hyperionStatus) {
+        hyperionStatus = std::move(status);
+        hyperionStatusGen.fetch_add(1, std::memory_order_release);
+    }
+}
 
 [[nodiscard]] auto VaapiConfig::SetupParse(const char *name, const char *value) -> bool {
     if (!name || !value) [[unlikely]] {
@@ -577,6 +577,24 @@ auto ParseEnumValue(const char *key, const char *value, std::atomic<EnumT> &targ
         }
     }
 
+    // --- Picture in picture ---
+    if (strcasecmp(name, "PipSize") == 0) {
+        ParseBoundedIntValue("PipSize", value, pipSize, CONFIG_PIP_SIZE_MIN, CONFIG_PIP_SIZE_MAX);
+        return true;
+    }
+    if (strcasecmp(name, "PipPosition") == 0) {
+        ParseEnumValue("PipPosition", value, pipPosition, CONFIG_PIP_POSITION_COUNT);
+        return true;
+    }
+    if (strcasecmp(name, "PipMargin") == 0) {
+        ParseBoundedIntValue("PipMargin", value, pipMargin, CONFIG_PIP_MARGIN_MIN, CONFIG_PIP_MARGIN_MAX);
+        return true;
+    }
+    if (strcasecmp(name, "PipOpacity") == 0) {
+        ParseBoundedIntValue("PipOpacity", value, pipOpacity, CONFIG_PIP_OPACITY_MIN, CONFIG_PIP_OPACITY_MAX);
+        return true;
+    }
+
     // --- Ambient light ---
     if (strcasecmp(name, "Hyperion") == 0) {
         ParseBoolValue("Hyperion", value, hyperion);
@@ -600,7 +618,7 @@ auto ParseEnumValue(const char *key, const char *value, std::atomic<EnumT> &targ
     }
 
     // --- Outside the setup page ---
-    // Written by FlushBookmarkSave(); the uri is checked at use.
+    // Written by FlushBookmarks(); the uri is checked at use.
     static_assert(CONFIG_BOOKMARK_CAPACITY <= 9, "key decode below reads a single slot digit");
     if (strncasecmp(name, "Bookmark", 8) == 0 && name[8] != '\0' && name[9] == '\0') {
         const int slot = name[8] - '1';

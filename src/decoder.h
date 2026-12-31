@@ -23,9 +23,6 @@
 #include <span>
 #include <vector>
 
-// VAAPI
-#include <va/va.h>
-
 // VDR
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wvariadic-macros"
@@ -42,21 +39,20 @@ struct VaapiContext;
 // ============================================================================
 
 /// Cap on the decode-ahead reserve (handoffQueue + jitterBuffer, ~1.3 s at 50 fps): the decode thread holds back before
-/// passing it, and the present thread takes no frame past it. Bounds GPU memory (64 4K NV12 surfaces ~= 0.8 GB GTT)
-/// yet dwarfs the VPP variance (< 40 ms) and the 8-slot display prerender. In the header for device.cpp's
-/// static_assert.
+/// passing it, and the present thread takes no frame past it. Bounds GPU memory (64 4K NV12 surfaces ~= 0.8 GB GTT) yet
+/// dwarfs the VPP variance (< 40 ms) and the 8-slot display prerender. In the header for device.cpp's static_assert.
 inline constexpr size_t DECODER_RESERVE_CAPACITY = 64;
 inline constexpr size_t DECODER_TRICK_QUEUE_CAPACITY = 1; ///< Poll() throttles the producer; overflow drops incoming
 
 // ============================================================================
-// === STRUCTURES ===
+// === TYPES ===
 // ============================================================================
 
-/// Decoded output frame. Owns the AVFrame reference that keeps the VAAPI surface alive; the display thread releases it
-/// once the DRM pageflip retired the surface.
+/// Decoded output frame: a VAAPI surface with the VPP graph that rendered it. The display thread releases it once the
+/// DRM pageflip retired the surface.
 struct VaapiFrame {
-    VaapiFrame() = default; ///< Empty; the decoder fills it
-    ~VaapiFrame() noexcept; ///< Drops the surface reference (if owned) before graphToken
+    VaapiFrame() = default;           ///< Empty; the decoder fills it
+    ~VaapiFrame() noexcept = default; ///< Drops the surface, then the graph
     ///@{
     VaapiFrame(const VaapiFrame &) = delete; ///< Owns a surface reference, travels by unique_ptr: no copies, no moves
     VaapiFrame(VaapiFrame &&) noexcept = delete;
@@ -65,21 +61,25 @@ struct VaapiFrame {
     ///@}
 
     // ========================================================================
-    // === DATA ===
+    // === QUERIES ===
     // ========================================================================
-    AVFrame *avFrame{}; ///< VAAPI surface reference; keep alive until DRM retires it
+    /// Another reference to the surface and its graph, without the timing; null when out of memory.
+    [[nodiscard]] auto Ref() const -> std::unique_ptr<VaapiFrame>;
+
+    // ========================================================================
+    // === STATE ===
+    // ========================================================================
     /// Keeps the producing VPP graph alive while this surface is in flight (see FilterGraphToken); null for unfiltered
-    /// frames. Must go after avFrame: the dtor body frees that first, and MapVaapiFrame() hands over both together.
+    /// frames. Declared first, so it is released after avFrame, as the VA driver requires.
     FilterGraphToken graphToken;
-    bool ownsFrame{true}; ///< False once MapVaapiFrame() took avFrame; the dtor then frees nothing
-    /// clearEpoch at production (decode thread). The present thread drops frames older than the current clearEpoch,
+    std::unique_ptr<AVFrame, FreeAVFrame> avFrame; ///< VAAPI surface reference; keep alive until DRM retires it
+    /// clearGen at production (decode thread). The present thread drops frames older than the current clearGen,
     /// whatever the timing of a racing flush.
-    uint64_t producedEpoch{0};
+    uint64_t producedGen{0};
     int64_t pts{AV_NOPTS_VALUE}; ///< Presentation timestamp in 90 kHz units
     bool stillPicture{false};    ///< Produced in still mode: shown unsynced even after the drain ends the mode
     /// Painted by the device (black frame, notice, splash), not decoded; keeps the stream-start trace armed.
     bool synthetic{false};
-    VASurfaceID vaSurfaceId{VA_INVALID_SURFACE}; ///< Cached from avFrame->data[3] for zero-copy DRM PRIME export
 };
 
 // ============================================================================
@@ -145,8 +145,7 @@ class cVaapiDecoder : public cThread {
     // ========================================================================
     auto Clear() -> void;      ///< Flush queued packets, codec buffers, and filter graph; resets A/V sync state
     auto ClearQueue() -> void; ///< Discard all queued packets; codec and filter state stay
-    /// Clear() for a seek inside one stream: keeps a filter graph without an fps filter, and carries the converged A/V
-    /// offset across as a seek hint.
+    /// Clear() for a seek inside one stream: carries the converged A/V offset across as a seek hint.
     auto FlushForSeek() -> void;
     auto FlushParser() -> void; ///< Force out the parser's held-back AU; a still picture (one I-frame) needs it
     /// True from the request until the drained reorder tail is in the reserve, so an EOS poll never reads depth 0 while
@@ -223,8 +222,8 @@ class cVaapiDecoder : public cThread {
     /// presentation. A second cThread, as each instance runs one Action().
     class cPresenter : public cThread {
       public:
-        /// @p decoder must outlive the thread: cVaapiDecoder::Shutdown() joins it before tearing down members.
-        explicit cPresenter(cVaapiDecoder *decoder) noexcept : cThread("vaapivideo/present"), owner(decoder) {}
+        /// @p ownerArg must outlive the thread: cVaapiDecoder::Shutdown() joins it before tearing down members.
+        explicit cPresenter(cVaapiDecoder *ownerArg) noexcept : cThread("vaapivideo/present"), owner(ownerArg) {}
         ~cPresenter() noexcept override = default; ///< Already joined by cVaapiDecoder::Shutdown()
         ///@{
         cPresenter(const cPresenter &) = delete; ///< A thread bound to its owner: no copies, no moves
@@ -251,13 +250,18 @@ class cVaapiDecoder : public cThread {
     };
 
     // ========================================================================
+    // === CODEC ===
+    // ========================================================================
+    /// Take color, HDR and frame rate of @p info over, into @p ctx as well. Caller holds codecMutex.
+    auto SetStreamHints(AVCodecContext *ctx, const VideoStreamInfo &info) -> void;
+
+    // ========================================================================
     // === FLUSH AND DRAIN ===
     // ========================================================================
     /// NULL-packet EOS drain, then avcodec_flush_buffers() to re-arm the codec. Caller holds codecMutex.
     auto DrainCodecAtEos(std::vector<std::unique_ptr<VaapiFrame>> &outFrames) -> void;
-    /// avcodec_flush_buffers(), drop the staging frames, restart the NOPTS label chain. Caller holds codecMutex and
-    /// vaDriverMutex.
-    auto FlushCodecAndFrames() -> void;
+    /// avcodec_flush_buffers(), restart the NOPTS label chain. Caller holds codecMutex and vaDriverMutex.
+    auto FlushCodec() -> void;
     /// Shared body of Clear() (@p forSeek false) and FlushForSeek() (true).
     auto FlushPipeline(bool forSeek) -> void;
 
@@ -308,20 +312,23 @@ class cVaapiDecoder : public cThread {
     // ========================================================================
     // === PACKET QUEUE ===
     // ========================================================================
-    /// Takes ownership of @p packet in any case; true = queued.
-    [[nodiscard]] auto PushPacketToQueue(AVPacket *packet, QueueDepth depth) -> bool;
+    /// True = queued, false = dropped.
+    [[nodiscard]] auto PushPacketToQueue(std::unique_ptr<AVPacket, FreeAVPacket> packet, QueueDepth depth) -> bool;
 
     // ========================================================================
     // === DECODE ===
     // ========================================================================
-    /// avcodec_send_packet() + drain loop, appending the frames. Caller holds codecMutex; codecCtx is set.
-    auto DecodeOnePacket(AVPacket *packet, std::vector<std::unique_ptr<VaapiFrame>> &outFrames) -> void;
+    /// Decode @p packet and append its frames; an error flushes the codec. Caller holds codecMutex; codecCtx is set.
+    auto DecodeOnePacket(const AVPacket *packet, std::vector<std::unique_ptr<VaapiFrame>> &outFrames) -> void;
     /// Label a NOPTS decoded frame from lastDecodedPts before it enters the chain. Caller holds codecMutex.
     auto FillMissingFramePts(AVFrame *frame) noexcept -> void;
+    auto LogFirstFrame() const -> void; ///< Format, profile and color of decodedFrame, once per codec open
     /// Starvation diagnostic: counts packets and keyframes until the first frame; one load after that.
     auto NoteStarvationTick(const AVPacket *packet) noexcept -> void;
     /// Field geometry and colorimetry for decodedFrame; returns the shown height. Caller holds codecMutex.
     [[nodiscard]] auto PrepareDecodedFrame() noexcept -> int;
+    /// Take every finished frame from the codec through the chain, corrupt ones excepted. Caller holds codecMutex.
+    auto ReceiveDecodedFrames(std::vector<std::unique_ptr<VaapiFrame>> &outFrames) -> void;
 
     // ========================================================================
     // === COLOR AND HDR ===
@@ -342,10 +349,11 @@ class cVaapiDecoder : public cThread {
     /// chain (resize, seek, trick, recovery).
     [[nodiscard]] auto BuildFilterGraph(AVFrame *firstFrame, bool compactLog = false) -> bool;
     auto CancelFilterRebuild() noexcept -> void; ///< Cancel a debounced rebuild that a filter reset subsumed
-    /// Wrap a new reference to the surface of @p src; null = not a VAAPI frame or OOM.
-    [[nodiscard]] auto CreateVaapiFrame(AVFrame *src) const -> std::unique_ptr<VaapiFrame>;
-    /// Push the populated decodedFrame through the filter graph (built lazily) and append the outputs. Caller holds
-    /// codecMutex.
+    /// Wrap @p surface with the graph it comes from; null = not a VAAPI frame. Caller holds codecMutex.
+    [[nodiscard]] auto CreateVaapiFrame(std::unique_ptr<AVFrame, FreeAVFrame> surface) const
+        -> std::unique_ptr<VaapiFrame>;
+    /// Push decodedFrame through the filter graph (built lazily) and append the outputs; a new graph reports its format
+    /// to the device. Caller holds codecMutex.
     auto FilterDecodedFrame(std::vector<std::unique_ptr<VaapiFrame>> &outFrames) -> void;
     /// EOS-flush a built chain into @p outFrames (a temporal deinterlacer holds its last frames) and retire it, as the
     /// graph is then at EOF. Caller holds codecMutex.
@@ -382,7 +390,7 @@ class cVaapiDecoder : public cThread {
     /// Residual-accumulator EMA update; call exactly once per output frame.
     auto UpdateSmoothedDelta(int64_t rawDelta90k) noexcept -> void;
     /// Replay hard-ahead: block until the audio clock reaches the video PTS, for at most delta + 1 s and 5 s.
-    auto WaitForAudioCatchUp(cAudioProcessor *audio, int64_t pts, int64_t latency, int64_t delta) -> void;
+    auto WaitForAudioCatchUp(cAudioProcessor *audio, int64_t pts, int64_t latency90k, int64_t delta90k) -> void;
 
     // ========================================================================
     // === PRESENTATION THREAD ===
@@ -390,8 +398,8 @@ class cVaapiDecoder : public cThread {
     /// Present thread only. Release threshold for headPts - clock - latency: half a refresh period, or half a frame
     /// before the mode is known. Shared by the drain loop and its sleep, so the two cannot disagree.
     [[nodiscard]] auto GetWakeThreshold90k() const noexcept -> int64_t;
-    /// Present thread only. True once clearEpoch moved past presentEpoch: the frame or PTS in hand is superseded.
-    [[nodiscard]] auto IsPresentEpochStale() const noexcept -> bool;
+    /// Present thread only. True once clearGen moved past presentGen: the frame or PTS in hand is superseded.
+    [[nodiscard]] auto IsPresentGenStale() const noexcept -> bool;
     /// Consume a pending flush: reset the EMA, jitterBuffer, pendingDrops and @p lastDrainMs. @p preserveSeekHint comes
     /// from the request itself (see jitterFlushRequest).
     auto PerformJitterFlush(uint64_t &lastDrainMs, bool preserveSeekHint) noexcept -> void;
@@ -431,7 +439,7 @@ class cVaapiDecoder : public cThread {
     cCondVar handoffCondition;   ///< Wakes the presenter: a handed-off batch, WakePresenter() or shutdown
     /// Wakes the decode thread when the presenter drains the reserve below the cap, so a sync sleep cannot overflow the
     /// handoff.
-    cCondVar handoffNotFull;
+    cCondVar handoffSlotCondition;
 
     // ========================================================================
     // === THREAD CONTROL ===
@@ -455,12 +463,12 @@ class cVaapiDecoder : public cThread {
     // === CODEC ===
     // ========================================================================
     std::unique_ptr<AVCodecContext, FreeAVCodecContext> codecCtx; ///< HW or SW decoder; null before OpenCodecWithInfo()
+    bool codecReopenPending{};                  ///< Set by RequestCodecReopen(); cleared by OpenCodecWithInfo()
     AVCodecID currentCodecId{AV_CODEC_ID_NONE}; ///< Codec ID currently open, for the reuse check and parser recreate
-    std::unique_ptr<AVFrame, FreeAVFrame> decodedFrame; ///< Staging for avcodec_receive_frame(); unref'd each iteration
+    std::unique_ptr<AVFrame, FreeAVFrame> decodedFrame; ///< Staging for ReceiveDecodedFrames(), empty outside of it
     bool fieldPictures{false}; ///< Last frame was a field picture, shown at 2x height (codecMutex)
-    bool forceCodecReopen{};   ///< Set by RequestCodecReopen(); cleared by OpenCodecWithInfo()
     /// PTS of the last frame fed to the chain (codecMutex); plus one frame period, it labels a NOPTS frame. NOPTS after
-    /// FlushCodecAndFrames().
+    /// FlushCodec().
     int64_t lastDecodedPts{AV_NOPTS_VALUE};
     bool streamHasPts{false};     ///< A frame of the open stream carried its own PTS (codecMutex); false = DTS only
     bool streamInterlaced{false}; ///< Positive sequence-level hint; forces deinterlace at graph build
@@ -469,7 +477,7 @@ class cVaapiDecoder : public cThread {
     // From VideoStreamInfo; set + read under codecMutex. UNSPECIFIED / 0/1 on the PES path.
     AVColorPrimaries hintColorPrimaries{AVCOL_PRI_UNSPECIFIED};             ///< Container color primaries
     AVColorRange hintColorRange{AVCOL_RANGE_UNSPECIFIED};                   ///< Container range (tv/pc)
-    AVColorSpace hintColorSpace{AVCOL_SPC_UNSPECIFIED};                     ///< Container matrix coefficients
+    AVColorSpace hintColorspace{AVCOL_SPC_UNSPECIFIED};                     ///< Container matrix coefficients
     AVColorTransferCharacteristic hintColorTransfer{AVCOL_TRC_UNSPECIFIED}; ///< Container transfer function
     AVContentLightMetadata hintContentLight{};    ///< HDR10 MaxCLL/MaxFALL; valid if hintHasContentLight
     AVRational hintFrameRate{.num = 0, .den = 1}; ///< Container frame rate; GetStreamFrameRate()'s fallback
@@ -488,8 +496,8 @@ class cVaapiDecoder : public cThread {
     // === FLUSH AND DRAIN ===
     // ========================================================================
     /// Flush generation, bumped by FlushPipeline(), PerformTrickExit() and a trick generation boundary (not a
-    /// slow-forward entry). Tags frames (producedEpoch) and gates lastPts.
-    std::atomic<uint64_t> clearEpoch{0};
+    /// slow-forward entry). Tags frames (producedGen) and gates lastPts.
+    std::atomic<uint64_t> clearGen{0};
     /// Set before codecDrainPending is claimed, cleared once the drained frames are handed off; see
     /// IsCodecDrainPending().
     std::atomic<bool> codecDrainActive{false};
@@ -505,17 +513,17 @@ class cVaapiDecoder : public cThread {
     // ========================================================================
     // === TRICK PLAY ===
     // ========================================================================
-    std::atomic<bool> isTrickFastForward{false}; ///< FF: only keyframes (and a PAFF I-frame's 2nd field) are queued
-    std::atomic<bool> isTrickReverse{false};     ///< REW: GOPs arrive backward; skip frames with rising PTS in a GOP
-    std::atomic<uint64_t> nextTrickFrameDue{0};  ///< cTimeMs::Now() deadline for the next paced step
+    std::atomic<uint64_t> nextTrickDueMs{0};           ///< cTimeMs::Now() deadline for the next paced step
     std::atomic<int64_t> prevTrickPts{AV_NOPTS_VALUE}; ///< PTS of the previous paced trick frame (hold distance)
     std::atomic<uint64_t> trickExitDueMs{0};   ///< cTimeMs::Now() deadline after which the deferred exit resolves
     std::atomic<bool> trickExitPending{false}; ///< Play() without TrickSpeed(0) pending; see PerformTrickExit()
+    std::atomic<bool> trickFastForward{false}; ///< FF: only keyframes (and a PAFF I-frame's 2nd field) are queued
     /// Hold of a step without two PTS: fast trick's base hold, slow reverse's nominal stride at 1/speed, 0 in slow
     /// forward (one output frame instead). 0 in normal play, as both trick exits publish it, so a SetTrickSpeed(0)
     /// no-op is not mistaken for a change.
     std::atomic<uint64_t> trickHoldMs{0};
     std::atomic<uint64_t> trickMultiplier{0}; ///< Fast-mode PTS-derived hold divisor (2/4/8x). 0 = slow mode
+    std::atomic<bool> trickReverse{false};    ///< REW: GOPs arrive backward; skip frames with rising PTS in a GOP
     std::atomic<int> trickSpeed{0};           ///< 0 = normal; >0 = trick mode (speed value mirrors VDR TrickSpeed)
 
     // ========================================================================
@@ -549,29 +557,30 @@ class cVaapiDecoder : public cThread {
     // ========================================================================
     // === PACKET QUEUE ===
     // ========================================================================
-    cTimeMs lastTrickDropWarn;          ///< Rate-limits the trick-enqueue drop log (packetMutex)
-    std::queue<AVPacket *> packetQueue; ///< FIFO of parsed packets awaiting decode (packetMutex); owns them
+    /// FIFO of parsed packets awaiting decode (packetMutex).
+    std::queue<std::unique_ptr<AVPacket, FreeAVPacket>> packetQueue;
     /// Bumped by ClearQueue(): a packet claimed under an older value predates the flush. Atomic, as it is checked under
     /// codecMutex.
     std::atomic<uint64_t> packetQueueGen{0};
-    size_t trickDropsSinceWarn{0}; ///< Drops since the last trick-drop log line
+    cTimeMs trickDropLogTimer;    ///< Rate-limits the trick-enqueue drop log (packetMutex)
+    size_t trickDropsSinceLog{0}; ///< Drops since the last trick-drop log line
 
     // ========================================================================
     // === DECODE ===
     // ========================================================================
-    std::atomic<uint64_t> codecOpenTimeMs{0};      ///< cTimeMs::Now() at the last codec open; starvation tiers
-    std::atomic<bool> hasLoggedFirstFrame{false};  ///< One-time first-frame log guard; reset in OpenCodecWithInfo()
+    std::atomic<uint64_t> codecOpenedMs{0};        ///< cTimeMs::Now() at the last codec open; starvation tiers
+    std::atomic<bool> firstFrameLogged{false};     ///< One-time first-frame log guard; reset in OpenCodecWithInfo()
     std::atomic<size_t> keyPacketsSinceOpen{0};    ///< Subset with AV_PKT_FLAG_KEY; silent feed vs HW stall
+    std::atomic<bool> longStarvationLogged{false}; ///< Once-only "still no frame" warning; reset per codec open
     std::atomic<size_t> packetsSinceOpen{0};       ///< avcodec_send_packet calls since last open; starvation counters
-    std::atomic<bool> starvationWarned{false};     ///< One-time "no frame 3 s after open" warning; reset per open
-    std::atomic<bool> starvationWarnedLong{false}; ///< Once-only "still no frame" warning; reset per codec open
+    std::atomic<bool> starvationLogged{false};     ///< One-time "no frame 3 s after open" warning; reset per open
 
     // ========================================================================
     // === FILTER GRAPH ===
     // ========================================================================
     bool filterBuiltInTrickMode{false}; ///< The graph is the light trick chain (codecMutex); see RetireTrickGraph()
-    cVideoFilterChain filterChain;      ///< VPP graph (bwdif/deinterlace -> scale_vaapi; opt-in denoise/sharpen)
-    std::unique_ptr<AVFrame, FreeAVFrame> filteredFrame; ///< Staging for filterChain.ReceiveFrame(); unref'd each pass
+    std::unique_ptr<AVFrame, FreeAVFrame> filteredFrame; ///< For the next output; every drain ends with an empty one
+    cVideoFilterChain filterChain; ///< VPP graph (bwdif/deinterlace -> scale_vaapi; opt-in denoise/sharpen)
 
     // --- Rebuild requests ---
     /// The next BuildFilterGraph() logs one chain line instead of the full dump. Set by RetireFilterGraph(true),
@@ -594,8 +603,8 @@ class cVaapiDecoder : public cThread {
     /// Frames still to submit without A/V sync (Clear(), trick exit, NotifyAudioChange()). Starts at 1, or the due-gate
     /// would hold the very first frame, on a black screen, until the audio clock anchors.
     std::atomic<int> freerunFrames{1};
-    int hardAheadDebounce{};  ///< Consecutive rawDelta > DECODER_SYNC_HARD_THRESHOLD_90K; acts on the 2nd
-    int hardBehindDebounce{}; ///< Consecutive rawDelta < -DECODER_SYNC_HARD_THRESHOLD_90K; acts on the 2nd
+    int hardAheadDebounce{};  ///< Consecutive rawDelta90k > DECODER_SYNC_HARD_THRESHOLD_90K; acts on the 2nd
+    int hardBehindDebounce{}; ///< Consecutive rawDelta90k < -DECODER_SYNC_HARD_THRESHOLD_90K; acts on the 2nd
     /// Deferred flush for the present thread: 0 = none, 1 = Clear() or a trick boundary (drop the seek hint),
     /// 2 = FlushForSeek() (keep it). The policy travels in the request, so a flush never pairs with another issuer's.
     /// The last writer wins, as a Clear() after a FlushForSeek() is a content boundary.
@@ -617,7 +626,7 @@ class cVaapiDecoder : public cThread {
     /// cTimeMs::Now() of the stableDelta90k capture (0 = none). Past DECODER_SYNC_HINT_AGE_MAX_MS the hint uses
     /// smoothedDelta90k, so one old correction cannot dominate later seeks.
     uint64_t stableDeltaCapturedMs{};
-    cTimeMs syncCooldown;         ///< Rate-limits soft corrections to once per DECODER_SYNC_COOLDOWN_MS
+    cTimeMs syncCorrectionTimer;  ///< Rate-limits soft corrections to once per DECODER_SYNC_COOLDOWN_MS
     int warmupSampleCount{};      ///< Samples of the current EMA warmup
     int64_t warmupSampleSum90k{}; ///< Sum of the warmup samples in 90 kHz ticks
 
@@ -626,21 +635,21 @@ class cVaapiDecoder : public cThread {
     /// sleep, still-frame hold) excluded.
     int drainMissCount{};
     int64_t lastLoggedAvg90k{};       ///< smoothedDelta90k at the last sync line (DECODER_SYNC_LOG_AVG_STEP_90K)
-    cTimeMs nextSyncLog;              ///< Deadline for the next sync-stats evaluation
     int rawDeltaCountSinceLog{};      ///< Samples in rawDeltaSumSinceLog90k
-    int64_t rawDeltaSumSinceLog90k{}; ///< Sum for the interval-mean rawDelta in the sync log
-    cTimeMs sinceSyncLog;             ///< Set at each sync line: IsSyncLogHeartbeatDue()
+    int64_t rawDeltaSumSinceLog90k{}; ///< Sum for the interval-mean rawDelta90k in the sync log
     int staleDropsSinceLog{};         ///< Stale-jitter frames dropped while the gate suppressed the log
     /// Rate-limits the "stale-jitter bulk" log: a rapid-seek burst fires it per seek and would block the drain on
     /// syslog.
-    cTimeMs staleJitterLogGate;
-    int syncDropSinceLog{};                  ///< Frames dropped (video behind) since the last sync log
+    cTimeMs staleJitterLogTimer;
+    int syncDropsSinceLog{};                 ///< Frames dropped (video behind) since the last sync log
+    cTimeMs syncHeartbeatTimer;              ///< Set at each sync line: IsSyncLogHeartbeatDue()
     std::atomic<bool> syncLogPending{false}; ///< Force a sync line on the next frame, whatever the timer
-    int syncSkipSinceLog{};                  ///< Frames delayed (video ahead) since the last sync log
+    cTimeMs syncLogTimer;                    ///< Deadline for the next sync-stats evaluation
+    int syncSkipsSinceLog{};                 ///< Frames delayed (video ahead) since the last sync log
 
     // --- Catch-up log throttling ---
     bool catchUpLogThisCycle{false}; ///< Set at entry, read at exit, so a suppressed entry's exit stays silent too
-    /// cTimeMs::Now() of the latest catch-up entry, logged or suppressed; a gap below DECODER_CATCHUP_LOG_MS marks a
+    /// cTimeMs::Now() of the latest catch-up entry, logged or suppressed; a gap below DECODER_CATCH_UP_LOG_MS marks a
     /// run.
     uint64_t lastCatchUpEntryMs{};
     int mutedCatchUpDrops{};         ///< Frames dropped in the suppressed cycles
@@ -652,14 +661,14 @@ class cVaapiDecoder : public cThread {
     // === PRESENTATION THREAD ===
     // ========================================================================
     /// Decode-to-present handoff, FIFO, under handoffMutex. Bounded by DECODER_RESERVE_CAPACITY, with producer
-    /// backpressure via handoffNotFull.
+    /// backpressure via handoffSlotCondition.
     std::deque<std::unique_ptr<VaapiFrame>> handoffQueue;
     std::deque<std::unique_ptr<VaapiFrame>> jitterBuffer; ///< Decoded frames pending display. Present thread only.
     /// Field/frame duration in ms (20 = 50 fps field rate, 40 = 25 fps). Written by the decode thread per graph build,
     /// read by both threads; relaxed, as a stale value only perturbs one frame's pacing.
     std::atomic<int> outputFrameMs{20};
-    /// Present thread only. clearEpoch snapshot of this iteration, for the splice and IsPresentEpochStale().
-    uint64_t presentEpoch{0};
+    /// Present thread only. clearGen snapshot of this iteration, for the splice and IsPresentGenStale().
+    uint64_t presentGen{0};
     /// Present thread. Declared last and so destroyed first, before the state PresentAction() uses: a second line of
     /// defense behind the dtor's Shutdown() join.
     cPresenter presenter{this};

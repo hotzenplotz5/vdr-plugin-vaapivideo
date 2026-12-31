@@ -89,6 +89,7 @@ struct DisplayCaps {
 
     // --- Connector properties ---
     bool colorspaceBt2020Ycc{};  ///< Colorspace offers BT2020_YCC, distinct from Default
+    uint8_t deepBpc{10};         ///< Link depth to ask for with 10-bit video; 12 on Intel HDMI ports that lack 10
     bool hasColorspaceEnum{};    ///< Connector has the Colorspace property
     bool hasHdrOutputMetadata{}; ///< Connector has the HDR_OUTPUT_METADATA property
     bool hasMaxBpc{};            ///< Connector has "max bpc" with at least 2 values
@@ -97,34 +98,30 @@ struct DisplayCaps {
     uint8_t maxBpcSupported{8};  ///< Highest "max bpc" value; clamped to [8, 16] at probe time
 
     // --- EDID sink flags ---
-    bool sinkBt2020Rgb{};         ///< Colorimetry Data Block lists BT.2020 RGB; laptop panels list it alone
-    bool sinkBt2020Ycc{};         ///< Colorimetry Data Block lists BT.2020 Y'CbCr
-    bool sinkDeepColor30{};       ///< Takes 10 bpc RGB: HDMI VSDB DC_30bit, or EDID 1.4 depth >= 10 without one
-    bool sinkDeepColor30Yuv420{}; ///< Takes 10 bpc YCbCr 4:2:0: HF-VSDB or HF-SCDB DC_30bit_420
-    bool sinkHdmi{};              ///< HDMI VSDB present: its deep-color flags apply, not the EDID 1.4 depth
-    bool sinkHdr10Pq{};           ///< HDR Static Metadata block lists SMPTE ST 2084 (HDR10)
-    bool sinkHlg{};               ///< HDR Static Metadata block lists ARIB STD-B67 (HLG)
+    bool sinkBt2020Rgb{};  ///< Colorimetry Data Block lists BT.2020 RGB; laptop panels list it alone
+    bool sinkBt2020Ycc{};  ///< Colorimetry Data Block lists BT.2020 Y'CbCr
+    bool sinkDeepRgb{};    ///< Takes #deepBpc as RGB: HDMI VSDB, or without one the EDID 1.4 depth
+    bool sinkDeepYuv420{}; ///< Takes #deepBpc as YCbCr 4:2:0: HF-VSDB or HF-SCDB
+    bool sinkHdmi{};       ///< HDMI VSDB present: its deep-color flags apply, not the EDID 1.4 depth
+    bool sinkHdr10Pq{};    ///< HDR Static Metadata block lists SMPTE ST 2084 (HDR10)
+    bool sinkHlg{};        ///< HDR Static Metadata block lists ARIB STD-B67 (HLG)
     /// Highest TMDS clock of the HDMI VSDB, HF-VSDB or HF-SCDB in kHz; 0 = none declared (no limit known).
     uint32_t sinkMaxTmdsKhz{};
 
     // --- Queries ---
     /// True if the video plane scans out 10-bit SDR: P010 with BT.709 encoding.
     [[nodiscard]] auto CanDriveDeepPlane() const noexcept -> bool;
-
     /// True if every KMS prerequisite of an HDR commit is present; the sink's EDID is left out for HdrMode::On.
     [[nodiscard]] auto CanDriveHdrPlane() const noexcept -> bool;
-
-    /// The format that carries 10 bpc at @p modeClockKhz within the sink's TMDS limit, beyond which the kernel falls
-    /// back to 8 bpc. 4:2:0 still needs an atomic check, as the EDID allows it in some modes only.
-    [[nodiscard]] auto SelectDeepLink(uint32_t modeClockKhz) const noexcept -> DeepLink;
-
     /// True if display hardware and sink support @p kind, for HdrMode::Auto. BT.2020 as Y'CbCr or RGB will do, as
     /// cVaapiDisplay::SelectLinkFormat() picks a matching link.
-    [[nodiscard]] auto SupportsHdrKind(StreamHdrKind kind) const noexcept -> bool;
+    [[nodiscard]] auto HasHdrKind(StreamHdrKind kind) const noexcept -> bool;
+    /// The format that carries #deepBpc at @p modeClockKhz within the sink's TMDS limit, beyond which the kernel falls
+    /// back to 8 bpc. 4:2:0 still needs an atomic check, as the EDID allows it in some modes only.
+    [[nodiscard]] auto SelectDeepLink(uint32_t modeClockKhz) const noexcept -> DeepLink;
 };
 
-/// Adds the sink bits (HDR EOTFs, BT.2020, deep color, TMDS limit) of a raw EDID blob to @p caps: from the EDID 1.4
-/// color depth of the base block and the data blocks of every CTA-861 extension. Leaves the other fields alone.
+/// Add the sink flags and the TMDS limit of a raw EDID blob to @p caps, whose deepBpc picks the deep-color flags.
 auto ParseEdidSinkCaps(std::span<const uint8_t> edid, DisplayCaps &caps) noexcept -> void;
 
 // ============================================================================
@@ -159,7 +156,7 @@ struct AudioSinkCaps {
 
     // --- Queries ---
     /// True if the sink takes @p codec as IEC61937. False for AAC and every codec without a flag above.
-    [[nodiscard]] auto Supports(AVCodecID codec) const noexcept -> bool;
+    [[nodiscard]] auto CanDecode(AVCodecID codec) const noexcept -> bool;
 };
 
 /// The speaker groups of a CEA-861 allocation mask for the log, such as "FL/FR,LFE,FC"; "unspecified" for 0.

@@ -10,6 +10,7 @@
 
 // config.h includes no project header, so this stays acyclic; ModePictureAspect() falls back to its display default.
 #include "config.h"
+#include "mediaplayer-playlist-url.h"
 
 // C++ Standard Library
 #include <algorithm>
@@ -17,8 +18,10 @@
 #include <atomic>
 #include <cctype>
 #include <cstdint>
+#include <format>
 #include <numeric>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -61,8 +64,9 @@ extern "C" {
 #error "VDR 2.6.6+ required (APIVERSNUM >= 20606)"
 #endif
 
-#if LIBAVCODEC_VERSION_INT < AV_VERSION_INT(61, 3, 100)
-#error "FFmpeg 7.0+ required (libavcodec 61.3.100+)"
+// Before 7.1 a VAAPI filter has a fixed pool of 10 output surfaces, and the decoder's reserve holds far more.
+#if LIBAVCODEC_VERSION_INT < AV_VERSION_INT(61, 19, 100)
+#error "FFmpeg 7.1+ required (libavcodec 61.19.100+)"
 #endif
 
 // ============================================================================
@@ -93,14 +97,14 @@ static_assert(VDR_SPEEDS.at(VDR_NORMAL_SPEED) == 1);
 /// Shown by "vdr -h" and in VDR's plugin list.
 inline constexpr const char *PLUGIN_DESCRIPTION = trNOOP("Hardware-accelerated video playback with VAAPI");
 inline constexpr const char *PLUGIN_NAME = "vaapivideo"; ///< VDR plugin name; GetPlugin() / CallPlugin() key
-inline constexpr const char *PLUGIN_VERSION = "1.13.0";  ///< Reported to VDR; Makefile and release CI parse this line
+inline constexpr const char *PLUGIN_VERSION = "1.14.0";  ///< Reported to VDR; Makefile and release CI parse this line
 
 // ============================================================================
 // === TRANSLATION ===
 // ============================================================================
 
 /// Translate a label: the plugin catalog first, then VDR's, which also covers languages the plugin does not ship.
-[[nodiscard]] inline auto TrLabel(const char *label) -> const char * {
+[[nodiscard]] inline auto TranslateLabel(const char *label) -> const char * {
     const char *translated = tr(label);
     return translated != label ? translated : trVDR(label);
 }
@@ -119,6 +123,12 @@ inline constexpr const char *PLUGIN_VERSION = "1.13.0";  ///< Reported to VDR; M
     return std::ranges::equal(a, b, [](char l, char r) noexcept -> bool { return AsciiToLower(l) == AsciiToLower(r); });
 }
 
+/// @p uri for logs, titles and other plugins. Provider credentials may occur in any URL component.
+/// Keep the original URI for playback only; use the existing Suite network label externally.
+[[nodiscard]] inline auto RedactUri(std::string_view uri) -> std::string {
+    return playlist_url::Display(uri);
+}
+
 // ============================================================================
 // === LOGGING ===
 // ============================================================================
@@ -126,7 +136,7 @@ inline constexpr const char *PLUGIN_VERSION = "1.13.0";  ///< Reported to VDR; M
 /// Log text for a flag.
 [[nodiscard]] constexpr auto YesNo(bool value) noexcept -> const char * { return value ? "yes" : "no"; }
 
-/// Debug log line emitted only while tracing is on (-t / --trace, SVDRP TRACE). Otherwise its arguments stay
+/// Debug log line emitted only while tracing is on (`-t / --trace`, SVDRP TRACE). Otherwise its arguments stay
 /// unevaluated, so the A/V-sync hot paths can carry per-frame narration (see AVSYNC.md "Tracing"); what a user needs
 /// without -t stays on dsyslog/isyslog.
 #define tsyslog(...) void(IsTraceEnabled() && (dsyslog(__VA_ARGS__), true)) // NOLINT(cppcoreguidelines-macro-usage)
@@ -389,7 +399,7 @@ struct AspectRatio {
 /// can only force deinterlacing on. FFmpeg clears AV_FRAME_FLAG_INTERLACED on a progressive-coded I-picture even inside
 /// an interlaced MPEG-2 sequence, exactly the picture the lazy filter build samples. The PES path sets the hint for
 /// MPEG-2 only, as the H.264/HEVC per-frame flag is reliable.
-[[nodiscard]] inline auto ShouldDeinterlace(const AVFrame *frame, bool streamInterlaced) noexcept -> bool {
+[[nodiscard]] inline auto WantsDeinterlace(const AVFrame *frame, bool streamInterlaced) noexcept -> bool {
     if (frame == nullptr) [[unlikely]] {
         return false;
     }
@@ -431,6 +441,12 @@ struct FreeAVCodecParserContext {
 struct FreeAVFilterGraph {
     /// Frees the graph and every filter in it.
     auto operator()(AVFilterGraph *graph) const noexcept -> void { avfilter_graph_free(&graph); }
+};
+
+/// Deleter for AVFilterGraphSegment (avfilter_graph_segment_free)
+struct FreeAVFilterGraphSegment {
+    /// Frees the parsed description; the filters it created belong to the graph.
+    auto operator()(AVFilterGraphSegment *segment) const noexcept -> void { avfilter_graph_segment_free(&segment); }
 };
 
 /// Deleter for AVFormatContext (avformat_close_input, the pairing for avformat_open_input)

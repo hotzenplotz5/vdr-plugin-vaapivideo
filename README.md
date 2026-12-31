@@ -27,6 +27,8 @@ start without it.
   http(s)/ftp URLs and m3u/m3u8 playlists; trick play, audio tracks, text and bitmap subtitles,
   resume bookmarks.
 - **[DVD plugin](#dvd-plugin)**: menus, still frames, subtitles and AC-3/DTS/LPCM/MPEG audio.
+- **[Picture in picture](#picture-in-picture)**: a second live channel in a corner of the screen,
+  over live TV, recordings and the mediaplayer.
 - **[Ambient light](#ambient-light)**: the video on screen, or one of Hyperion's effects, sent to a
   Hyperion.ng server.
 - **[A/V sync](AVSYNC.md)**: audio is the master; corrections are smoothed and proportional, except
@@ -38,7 +40,7 @@ start without it.
 - **Linux kernel** 5.15+: DRM atomic modeset, universal planes, `COLOR_ENCODING` / `COLOR_RANGE`,
   `HDR_OUTPUT_METADATA`
 - **VDR** 2.6.6+: `APIVERSNUM >= 20606`
-- **FFmpeg** 7.0+: `libavcodec >= 61.3.100`, built with `--enable-vaapi`
+- **FFmpeg** 7.1+: `libavcodec >= 61.19.100`, built with `--enable-vaapi`
 - **libva** 2.22+: VA-API 1.22 (the `pkg-config` version) for `VAProfileVVCMain10`; VVC hardware is
   optional
 - **C++20 compiler**: GCC 13+ or Clang 16+ (`std::format`)
@@ -212,16 +214,18 @@ the render-node permissions (step 3).
 
 For deeper diagnostics, a standalone probe reports
 
-- decode profiles with the maximum picture size, VPP filters and surface formats;
+- the GPU: driver, engine versions and clocks;
+- decode profiles with the maximum picture size, VPP filters, deinterlacers and HDR tone mapping;
 - real 64×64 conversions between P010 and NV12 in both directions, as allocating both surfaces
-  proves neither, and HDR tone mapping including HLG → HDR10 (H2H);
-- variable refresh rate: the kernel's `vrr_capable` / `VRR_ENABLED` and the ranges the sink
-  advertises (HDMI 2.1 game-VRR, AMD FreeSync, VESA range limits);
-- the HDR capabilities in the sink's EDID, and each DRM plane's video/OSD formats and CRTCs;
-- the link: the sink's pixel formats, deep color depths and maximum bandwidth, the pixel formats the
-  driver offers and, for an HDMI sink, which modes get 10 bpc in RGB or YCbCr 4:2:0 once HDR or
-  10-bit output asks for it;
-- color tables that another program left on the output;
+  proves neither, and a picture-in-picture window drawn over 8-bit, 10-bit and HDR video, opaque and
+  translucent, and read back, as a driver can draw it wrong without an error;
+- every connector with its state, and for a connected one the current mode, the color tables another
+  program left on it, the properties the driver offers and the HDMI 3D modes;
+- the display's EDID: name and size, HDR formats and luminance, refresh rate ranges (VESA, FreeSync,
+  HDMI 2.1 VRR), audio formats, declared latency, pixel formats, deep color and bandwidth;
+- for an HDMI display, which modes get 10 bpc (12 on older Intel GPUs) in RGB or YCbCr 4:2:0 once
+  HDR or 10-bit output asks for it;
+- each DRM plane's formats and CRTCs;
 - as root, the lanes and rate of a DisplayPort link and the current link depth, from the kernel's
   debugfs (which Secure Boot blocks on AMD).
 
@@ -233,8 +237,9 @@ It is built on demand:
     ./vaapivideo-probe /dev/dri/card1        # a specific GPU
     ./vaapivideo-probe /dev/dri/renderD128   # VAAPI only
 
-A line showing **no** means a missing driver or sink capability; compare it with the plugin log
-(`vdr -l 3`). A redirected report, or one with `NO_COLOR` set, is plain text.
+A line showing **no** means a missing driver or display capability; compare it with the plugin log
+(`vdr -l 3`). The display's serial number stays out, and so does its free text, which may repeat it:
+the report can be posted as it is. A redirected report, or one with `NO_COLOR` set, is plain text.
 
 ### 6. Configure the ALSA audio device
 
@@ -269,7 +274,7 @@ TrueHD and DTS-HD Master Audio cannot be passed through on `default` nor on the 
 - `-m DIR`, `--media-dir=DIR`: start folder of the mediaplayer's file browser (default `/`); deletes
   stay inside it.
 - `-r WxH@R`, `--resolution=WxH@R`: the **default** mode (default `1920x1080@50`), at most 3840×2160
-  and 23–120 Hz. It is set at startup, serves as the fallback of
+  and 23–240 Hz. It is set at startup, serves as the fallback of
   [display mode switching](#display-mode-switching), and returns when playback ends. The rate is
   whole Hz: `@60` takes 60.000 where the display offers it, else 59.94. If the connector does not
   offer the mode, the display's preferred mode is used.
@@ -316,6 +321,15 @@ Defaults are in **bold**.
 - `Zoom level N`: 0 … 499 (**344 / 125 / 0 / 0 / 0**). Zoom-in factor of level N (1–5) in tenths of
   a percent (`344` = +34.4%); 0 disables it.
 
+**[Picture in picture](#picture-in-picture)**
+
+- `Size (% of the screen)`: 15 … 50 (**25**). Width and height of the window.
+- `Position`: top left / **top right** / bottom right / bottom left. Corner in which it opens.
+- `Margin (% of the screen)`: 0 … 10 (**1**). Distance to the edges in percent of the screen's
+  width, the same on all sides.
+- `Opacity (%)`: 10 … 100 (**100**). Below 100 the main picture shines through. Needs a VAAPI driver
+  that blends with a global alpha (Intel iHD, Mesa from 26.2); others show the window opaque.
+
 **[Ambient light](#ambient-light)**
 
 - `Hyperion`: **off** / on. Send the video to a Hyperion.ng server.
@@ -326,8 +340,9 @@ Defaults are in **bold**.
 
 - `Clear display on channel switch`: **off** / on. Show black instead of the previous channel's last
   frame.
-- `Quick action`: **off** / zoom / mediaplayer / audio passthrough / ambient light. Hide the
-  main-menu entry and let `@vaapivideo` run this action directly, see [Manual zoom](#manual-zoom).
+- `Quick action`: **off** / zoom / mediaplayer / audio passthrough / ambient light / picture in
+  picture. Hide the main-menu entry and let `@vaapivideo` run this action directly, see
+  [Manual zoom](#manual-zoom).
 
 ### Audio settings
 
@@ -496,18 +511,20 @@ every content change and is never saved.
 
 - **Mediaplayer replay**: the **Blue** key cycles the zoom.
 - **Live TV**: VDR passes no live-TV keys to output plugins, so the plugin's main-menu entry
-  (`@vaapivideo`) opens a short menu: **Zoom**, **Mediaplayer**, **Audio passthrough** and, while
-  `Hyperion` is on, **Ambient light**. Follow-up keys in `keymacros.conf` make one-key actions:
+  (`@vaapivideo`) opens a short menu: **Zoom**, **Mediaplayer**, **Audio passthrough**, while
+  `Hyperion` is on **Ambient light**, and **Picture in picture**, also on the **Blue** key.
+  Follow-up keys in `keymacros.conf` make one-key actions:
 
       Blue      @vaapivideo Ok                  # cycle zoom, menu closes itself
       Yellow    @vaapivideo Down Ok             # open the mediaplayer browser
       User3     @vaapivideo Down Down Ok        # toggle audio passthrough
       User4     @vaapivideo Down Down Down Ok   # pick the ambient light
+      User5     @vaapivideo Blue 1              # picture in picture on/off
 
   **Quick action** in the setup removes the menu entry and makes `@vaapivideo` run one of these
   actions directly (`Blue @vaapivideo`). As VDR gives a plugin only one such hook, the others lose
   their key macro; zoom stays on SVDRP `ZOOM` and on `Blue` in the mediaplayer, the ambient light on
-  SVDRP `AMBI`.
+  SVDRP `AMBI`, picture in picture on SVDRP `PIP`.
 
 - **Scripting**: `svdrpsend PLUG vaapivideo ZOOM [next|0-5]`.
 
@@ -541,6 +558,8 @@ raw stream has no timestamps and plays at the frame rate its headers declare, el
 
 - `OK` enters a folder and plays a video or a playlist. On a song or a picture it plays the folder's
   files of that kind, starting at the one under the cursor.
+- `Green` plays a video, song or playlist from the beginning instead of its bookmark, as in VDR's
+  recordings menu.
 - `Yellow` deletes the file, playlist or folder under the cursor after a confirmation; a folder goes
   with everything in it, hidden files included, in the background. Nothing outside `--media-dir` is
   deleted, and no folder while that is `/`, as the whole system would be in reach. Symlinks are
@@ -570,7 +589,7 @@ raw stream has no timestamps and plays at the frame rate its headers declare, el
 `Prev` in the first 3 s of an entry goes to the previous one. `Next` lands a second before the end,
 so the file plays out into the next entry; on a live stream or a song it skips there at once. Rapid
 seek presses add up (`Right` three times = +30 s), also after a jump (`Prev`, `Right` = 0:10). A
-seek is exact, not bound to keyframes.
+seek is exact, not bound to keyframes. `7` and `9` work as `Prev` and `Next`, also for pictures.
 
 ### Trick play
 
@@ -641,15 +660,21 @@ against the playlist's directory. A URL goes to libavformat first, which plays H
 only what it refuses is read as a plain playlist (an internet radio's `.m3u`), its relative rows
 resolved against that URL.
 
+When an HTTP server hangs up, as many do during a long pause, the player connects again and goes on
+from the same spot, provided that the server supports byte ranges.
+
 An entry that cannot be opened or decoded is skipped, and one that breaks off (a lost connection)
 ends there; the log names each with its cause. The cause also shows on screen when nothing could be
 played or the last entry broke off.
+
+A URL can hold credentials in any component. Plugin-owned URI logs, service replies and
+URL-derived default titles therefore use the generic label `Network stream`. Local paths remain intact.
 
 The player keeps resume bookmarks for the five most recently stopped files in `setup.conf`:
 
 - Starting such a file again, from the browser or SVDRP `PLAY`, resumes at its saved position.
 - A file played to the end or skipped gives up its bookmark, so the slots go to files with something
-  left to watch, and an album usually takes one.
+  left to watch, and an album usually takes one. A file that breaks off resumes from there.
 - A playlist or a folder resumes in the most recently stopped of its entries.
 - A song played on its own starts over, unless it lasts 20 minutes or more (an audiobook, a long
   mix).
@@ -748,6 +773,10 @@ it defines 4:2:0 for 4K 50/60 Hz only):
   menu text). That needs a display that takes it and a driver with the `color format` property (AMD,
   kernel 7.3+). Everywhere else, Intel included, 4K 50/60 Hz runs with 8 bits, in HDR too. YCbCr
   4:2:2 is no way out: `i915` does not offer it, and `amdgpu` refuses it or falls back to 8 bits.
+- **Older Intel GPUs** (up to Comet Lake and Gemini Lake) have no 10 bits on a native HDMI port,
+  only 8 or 12, so there the plugin asks for 12. That takes 1.5 times the 8-bit clock: 223 MHz in
+  1080p 50/60 Hz, 446 MHz in 4K 24/25/30 Hz. Only Gemini Lake has room for the latter, and of these
+  GPUs only it can show 10-bit video.
 - **A film with 24 frames** gets its 10 bits over HDMI 2.0 once `Match refresh rate` switches the
   display to 24 Hz.
 - **HDMI 2.1** has room for 10-bit RGB even at 4K 120 Hz, but only with its new transmission mode
@@ -793,14 +822,51 @@ gets the HDMI 3D variant of its output mode, whether mode matching is on or off.
 switches by itself, and Stop returns to 2D. The plugin never guesses from the file name or the
 picture; that is left to the TV's own detection.
 
-- **Displays**: the kernel offers 3D variants only on a native HDMI port (not DisplayPort or LSPCON)
-  to a sink that announces 3D, and only for the timings HDMI 1.4 defines. TVs typically take
-  top/bottom at 1080p50/60 but side-by-side only at 1080p24. Without a variant the file plays as
-  encoded.
+- **Displays**: the kernel offers 3D variants only on a native HDMI port of an Intel GPU (`amdgpu`
+  has none, nor do DisplayPort and LSPCON) to a sink that announces 3D, and only for the timings
+  HDMI 1.4 defines. TVs typically take top/bottom at 1080p50/60 but side-by-side only at 1080p24.
+  Without a variant the file plays as encoded.
 - **Picture**: the frame stays packed; a full-resolution pair (side-by-side 2.5:1 or wider,
   top/bottom narrower than 1.5:1) is scaled to fit the screen. The OSD is not drawn per eye.
 - **Not supported**: MV-HEVC plays its base view in 2D, as FFmpeg decodes the second view only in
   software and as a separate frame. For H.264 MVC FFmpeg has no decoder.
+
+
+## Picture in picture
+
+A second live channel runs in a corner of the screen, without sound: park a channel during the
+commercials, zap on, and swap back when they are over. The window stays open over live TV,
+recordings, the mediaplayer and radio.
+
+**Picture in picture** in the plugin's menu, or the quick action of that name, opens this menu. Each
+line has a digit and closes the menu, so a key macro such as `@vaapivideo Blue 2` runs it directly
+(`@vaapivideo 2` with the quick action). SVDRP `PIP` does the same.
+
+| Digit | Line                       | Action                                                      |
+|-------|----------------------------|-------------------------------------------------------------|
+| `1`   | Picture in picture: …      | Open the window with the current channel, or close it       |
+| `2`   | Swap with the main picture | Exchange the two channels; not during a replay              |
+| `3`   | Next channel               | Step the window's channel; a closed window opens with the   |
+|       |                            | channel after the main one                                  |
+| `4`   | Previous channel           | The same backwards                                          |
+| `5`   | Next corner                | Move the window clockwise; not saved                        |
+| `6`   | Switch to this channel     | Make it the main one and close the window; ends a replay    |
+
+Stepping skips channels without video or a free tuner.
+
+- **Tuner.** The window needs a tuner of its own, unless its channel shares the transponder with
+  another one in use; for an encrypted channel the CAM must be able to decrypt both. It has a lower
+  priority than live TV and recordings: when one of them needs the tuner, the window closes with a
+  message. It also closes when no picture comes within 15 s.
+- **Picture.** The window is drawn into the main picture by the GPU, so it needs no further display
+  plane, and screenshots and the ambient light include it. The main picture comes first: the display
+  mode follows only it, and the window skips pictures if its frame rate is higher than the
+  display's. It is deinterlaced, but not denoised or sharpened.
+- **HDR.** Over an HDR10 or HLG picture the window is converted to its brightness and colors on the
+  CPU. That needs FFmpeg's `zscale` filter (built with libzimg); without it, the window is hidden. A
+  channel of the same HDR kind needs no conversion. Any other HDR channel is treated as SDR and
+  looks paler: tone mapping it on the CPU would keep several cores busy.
+- **Hidden** while a skin scales the main picture, as in some menus, and in the HDMI 3D modes.
 
 
 ## Ambient light
@@ -868,9 +934,12 @@ Each command follows `PLUG vaapivideo`, as in `svdrpsend PLUG vaapivideo STAT`.
   Signed milliseconds are required only for relative seek. 900 means queued, not executed; verify
   session status. A replaced session is never controlled. No global VDR key injection.
 - `MODE`: list the usable display modes, the active and the default mode, and the current match.
+- `PIP [on|off|toggle|up|down|swap|show|corner|<number>|<id>]`: control the
+  [picture in picture](#picture-in-picture), or open it with a channel, given by its number or ID;
+  without an option, show its state.
 - `PLAY <path|URL>`: play a file (video, music, picture), a folder, an `.m3u/.m3u8` playlist or a
   URL.
-- `STAT`: show the device status, active resolution and refresh rate.
+- `STAT`: show the device status, active resolution and refresh rate, and the picture in picture.
 - `TRACE [on|off]`: turn A/V-sync and stream-start tracing on or off, or show its state.
 - `ZOOM [next|0-5]`: cycle the manual zoom (`next`) or select a stop (0 = off).
 
@@ -1062,7 +1131,7 @@ struct MediaplayerServiceV1 {
     char     label[256];
     char     returnPlugin[64];
     uint32_t singleFile;
-    char     source[4096];       /* out: what was started */
+    char     source[4096];       /* out: what was started, a URL shortened */
     uint32_t startEntry;
     int32_t  startPositionMs;
     /* out: errors, see "Errors" */
@@ -1082,7 +1151,7 @@ struct MediaplayerServiceV1 {
     int32_t  durationMs;         /* 0 = unknown (live stream, picture) */
     uint32_t entry;              /* its number, 1 = first */
     uint32_t entryCount;         /* number of entries in the playlist */
-    char     entryUri[4096];     /* its path or URL */
+    char     entryUri[4096];     /* its path or shortened URL */
     uint32_t kind;               /* 0 = none open, 1 = video, 2 = audio, 3 = picture */
     int32_t  positionMs;
     char     title[256];         /* "Artist - Title" for a tagged song */
@@ -1154,7 +1223,9 @@ struct MediaplayerServiceV1 {
 #### Following a playback
 
 The reply to Play already holds the new `session` number. Keep it: it tells your playback from
-others in every later state and [event](#mediaplayer-events).
+others in every later state and [event](#mediaplayer-events). Do not compare `source` or `entryUri`
+with your URL: network sources use the generic label `Network stream` to avoid exposing
+provider credentials. Local paths are complete.
 
 | `state` | Name        | Meaning                                      |
 |---------|-------------|----------------------------------------------|
@@ -1347,9 +1418,13 @@ selection, HDR routing and A/V sync do not depend on the path.
 
 The filters in brackets are conditional: the deinterlacer for interlaced input, `denoise_vaapi` /
 `sharpness_vaapi` for a `hardware` choice, `crop` for the manual zoom, and `fps` when the source
-rate differs from the display's. A `software:` choice adds one download → software filters → upload
-block in front of `scale_vaapi`, and software scaling replaces that node, see
-[AVSYNC.md](AVSYNC.md#filter-pipeline).
+rate differs from the display's. `scale_vaapi` drops out where it would only copy the deinterlacer's
+picture. A `software:` choice adds one download → software filters → upload block in front of
+`scale_vaapi`, and software scaling replaces that node, see [AVSYNC.md](AVSYNC.md#filter-pipeline).
+
+A picture in picture has a receiver, a decoder and a small filter chain of its own; the display
+thread draws its due picture into the main one in a second VPP pass, which runs only while a window
+is open.
 
 `cVaapiDecoder` decodes and presents on separate threads: the decode thread filters frames into a
 reserve, which the presentation thread drains at the audio-synced cadence, so a slow 4K VPP step
@@ -1367,14 +1442,15 @@ sync design.
 | `src/config.cpp`       | Resolution parsing, `setup.conf` storage                                |
 | `src/decoder.cpp`      | VAAPI decode and presentation threads, A/V sync controller              |
 | `src/device.cpp`       | VDR device, PES routing, hardware init/teardown, mediaplayer feed       |
-| `src/display.cpp`      | DRM atomic mode-setting, PRIME import, page-flip thread                 |
-| `src/filter.cpp`       | FFmpeg filter graph, hardware and software                              |
+| `src/display.cpp`      | DRM atomic mode-setting, PRIME import, page-flip thread, PIP blending   |
+| `src/filter.cpp`       | FFmpeg filter graph, hardware and software; VPP jobs outside of it      |
 | `src/hyperion.cpp`     | Ambient light: picture tap, FlatBuffers stream, effects over JSON-RPC   |
 | `src/image.cpp`        | Pictures: decode, orientation, colors, one master, letterboxed canvas   |
 | `src/mediaplayer.cpp`  | libavformat demux, file browser, replay control and bar                 |
 | `src/osd.cpp`          | OSD overlay in DRM dumb buffers (ARGB8888 plane)                        |
 | `src/pes.cpp`          | PES header parsing                                                      |
-| `src/stream.cpp`       | Codec detection, codec and profile data model, H.264/HEVC SPS probe     |
+| `src/pip.cpp`          | Picture in picture: receiver, decoder and pacing of the second channel  |
+| `src/stream.cpp`       | Codec detection and data model, decoder choice, H.264/HEVC SPS probe    |
 | `src/subtitle.cpp`     | Mediaplayer subtitles (text and bitmap), DVD subpicture timing          |
 | `vaapivideo-probe.cpp` | Standalone probe (`make probe`); shares no code with the plugin         |
 
