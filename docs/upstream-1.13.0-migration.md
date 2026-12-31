@@ -166,3 +166,15 @@ Dauer, Nicht-Medium, FIFO und URL. Ausführung auf yaVDR offen
   HTTP-Pause und Wiederanlauf, PiP über Live/Replay/Mediaplayer und
   Tuner-/Aufnahmekonflikte sowie HDR/HLG und Transparenz prüfen. Bestehende
   manuelle Prüfungen bleiben offen; kein Rückschluss von Unit-Tests auf TV.
+
+
+### 1.14.0 – Build-Folgekorrektur
+
+Auf yaVDR (VDR 2.8.4, libavcodec 62.11.100, libva 1.23.0) bestanden alle
+sieben `check-migration`-Prüfungen für `1636123`; der Vollbuild brach jedoch
+wegen der Upstream-Umbenennungen `decoder` → `codecCtx` (Audio) und
+`vaapiDevice` → `device` (Plugin-Service) ab. Die beiden Integrationsstellen
+sind dem tatsächlichen 1.14.0-Owner angepasst, ohne die Service-ABI zu ändern.
+`tests/migration-bindings.py` kompiliert und prüft die tatsächlichen
+betroffenen Quellcodeabschnitte mit isolierten Owner-Stubs; kein Vollbuild-
+oder Hardware-Nachweis. Vollbuild und FFmpeg-/HDR-Tests auf yaVDR erneut offen.

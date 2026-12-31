@@ -1942,7 +1942,7 @@ auto cAudioProcessor::CloseDecoder() -> void {
         // a single 16-bit stereo frame. Normalize only this packed PCM
         // case before swr so a depth change cannot discard its filter tail.
         std::vector<int32_t> dvdPcm;
-        if (decoder->codec_id == AV_CODEC_ID_PCM_DVD && frameChannels == 2 && frameFormat == AV_SAMPLE_FMT_S16) {
+        if (codecCtx->codec_id == AV_CODEC_ID_PCM_DVD && frameChannels == 2 && frameFormat == AV_SAMPLE_FMT_S16) {
             dvdPcm.resize(static_cast<size_t>(frame->nb_samples) * 2U);
             if (!vaapi_pcm::PromoteS16({frame->data[0], dvdPcm.size() * sizeof(int16_t)}, dvdPcm)) {
                 return false;

@@ -304,6 +304,7 @@ check-migration:
 	  "$$tmp/pcm" && \
 	  $(CXX) -std=c++20 -Wall -Wextra -Werror -I. tests/still-lease.cpp -o "$$tmp/lease" && \
 	  "$$tmp/lease" && python3 tests/still-device-contract.py && \
+	  python3 tests/migration-bindings.py && \
 	  $(CXX) -std=c++20 -Wall -Wextra -Werror -I. tests/mediaplayer-svdrp.cpp -o "$$tmp/mctl" && \
 	  "$$tmp/mctl" && sh tests/packaging-groups.sh
 

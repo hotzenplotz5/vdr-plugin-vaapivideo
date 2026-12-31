@@ -1324,10 +1324,10 @@ auto cVaapiVideoPlugin::Service(const char *serviceId, void *data) -> bool {
         if (data != nullptr) {
             auto &request = *static_cast<VdrLpcm24_v1_0 *>(data);
             if (request.size == sizeof(request)) {
-                request.accepted = vaapiDevice != nullptr &&
-                                   request.device == vaapiDevice &&
-                                   vaapiDevice->IsPrimaryDevice() &&
-                                   vaapiDevice->IsHardwareReady();
+                request.accepted = device != nullptr &&
+                                   request.device == device &&
+                                   device->IsPrimaryDevice() &&
+                                   device->IsHardwareReady();
             }
         }
         return true;
@@ -1338,8 +1338,8 @@ auto cVaapiVideoPlugin::Service(const char *serviceId, void *data) -> bool {
             auto &request = *static_cast<VaapiStillRequest_v1_0 *>(data);
             if (request.size == sizeof(request)) {
                 request.accepted = false;
-                if (vaapiDevice) {
-                    vaapiDevice->ExternalStill(request);
+                if (device) {
+                    device->ExternalStill(request);
                 }
             }
         }
