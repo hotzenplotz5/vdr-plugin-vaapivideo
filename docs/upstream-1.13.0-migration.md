@@ -209,3 +209,22 @@ und Übersetzungen; Abhängigkeit `vdr-abi-2.8.4-0yavdr` und FFmpeg 8
 und QA-Maildomain-Warnungen waren nicht fatal. Noch nicht installiert,
 kein Neustart; reale VDR-/SuiteOSD-/PiP-Abnahme offen. Vorhandenes Paket
 wiederverwenden, kein erneuter VAAPI- oder SuiteOSD-Build erforderlich.
+
+
+### 1.14.0 – Installation auf produktivem yaVDR (31.12.2026)
+
+Maintainer-Log 23:06:15 CET: Paket-Hash OK, Rollback-Paket mit alter
+Bibliothek byteverglichen und `AUFNAHMESCHUTZ=PASS`, `INSTALLATION=PASS`.
+Upgrade von `1.13.0+qa.v1798634808306807882.23e7699c8204` auf
+`1.14.0+qa.v1798754581919510605.191a03eb3b1e` (Produktcode 191a03e).
+SuiteOSD unverändert `0.9.70~dev+qa.v1798634988062545360.e8bbe7994999`.
+VDR active, SVDRP STAT: Decoder Ready, 1920x1080/50 Hz; PIP-Status off
+mit 900 bestätigt. SuiteOSD MPSTATUS antwortet 250, RESULT=0, UPSTREAM=1,
+STATE=0 (Idle), ENTRY_ERROR=0. Kontogruppen audio/video/render vorhanden;
+Prozessmapping `/usr/lib/vdr/plugins/libvdr-vaapivideo.so.14` ohne deleted.
+Installation/Library-Readback und native Service-Erkennung PASS.
+Noch kein PiP-Bild, keine aktive Medienwiedergabe, keine physische TV-Abnahme
+und keine Prüfung der Gruppen des laufenden Prozesses in diesem Log.
+Rollback-Paket gesichert; dpkg-repack meldete lediglich obsolete conffile.
+Nächster Test: natives SVDRP PIP up, Bild-Readback (video != none yet),
+corner, off; Hauptkanal unverändert. Kein SuiteOSD-Neubau für diesen Test.
