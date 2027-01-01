@@ -228,3 +228,17 @@ und keine Prüfung der Gruppen des laufenden Prozesses in diesem Log.
 Rollback-Paket gesichert; dpkg-repack meldete lediglich obsolete conffile.
 Nächster Test: natives SVDRP PIP up, Bild-Readback (video != none yet),
 corner, off; Hauptkanal unverändert. Kein SuiteOSD-Neubau für diesen Test.
+
+
+### 1.14.0 – native PiP-Fernabnahme (01.01.2027)
+
+Produktiv installiert: Produktcode 191a03e. SVDRP `PIP up` öffnet
+Kanal 4 NDR FS HH HD auf dem zweiten Gerät (device=2). Journal:
+`first picture after 490ms -- video='h264 1280x720 hardware' window=480x270`.
+Readback nach 5 und 20 Sekunden identisch: on, top right,
+H.264 1280x720 hardware. `PIP off` meldet off; PiP-Thread beendet sich
+ordnungsgemäß. Start, hardwarebeschleunigte Dekodierung, stabiler Status
+für 20 s und Stop PASS. Kein Nachweis der physischen Darstellung (Maintainer
+nicht vor Ort), des Hauptkanal-Readbacks, corner/swap, HDR/HLG-Overlays,
+Replay, längerem Dauerbetrieb oder tatsächlicher Tuner-Konfliktauflösung.
+Keine neue Produktcode-Sequenz für diesen Nachweis erforderlich.
